@@ -14,7 +14,8 @@
 /* ---- family profile: data only, generated from docs/FAMILIES.md --------- */
 
 struct chs_profile_bitmap {
-  uint8_t  supported, native_format, colours, transparency;
+  uint8_t  supported, native_format, colours, transparency; /* colours: a median cut the service makes, 0 = none (every profile
+                                                              * since 0.5.7: the client decides, pref bmp_colours overrides) */
   uint8_t  replaces, most_tx, slots, nominal_covers;
   uint8_t  extended_covers, c05_format, reserved[2];
   uint32_t surface;            /* MOST handle or SOME/IP resource the picture goes to, 0 = learnt */

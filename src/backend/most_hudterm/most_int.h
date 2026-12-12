@@ -259,7 +259,7 @@ struct most_ctx {
   struct chs_drawing kept[2];       /* per terminal: the app's GUIDANCE drawing */
   uint8_t tmp[MOST_SEG_HIGH_MAX + 200]; /* one call assembled for the link (a type-1 C05 of up to 56 KB + header) */
   uint8_t sel_poll;                 /* switch hud_sel_poll: ask HUDSelection every 2 s (factory.c) */
-  uint8_t pref_col;                 /* switch bmp_colours: colours of a bitmap after the cut (2..255), a car test; 0 = the profile's */
+  uint8_t pref_col;                 /* switch bmp_colours: colours of a bitmap after the cut (2..255), 1 no cut, a tester's override; 0 = the profile's (0 = none) */
   uint8_t pref_noclear;             /* switch bmp_noclear 1: no RemoveAll before a C05 once the slot has shown one (C05 replaces it) */
   uint8_t pref_b2b;                 /* a bitmap's RemoveAll not waited for, its C05 right after (default; switch bmp_b2b 0 = off) */
   uint16_t pref_seg;                /* switch bmp_seg: type-1 bitmap segment bytes, a test of the real unit; 0 = the rule */
@@ -287,6 +287,9 @@ void term_text_override(struct most_ctx *c, struct most_term *t);
 uint16_t most_poly_points(struct most_ctx *c, struct most_term *t);
 uint16_t most_poly_count(struct most_ctx *c, struct most_term *t, uint8_t area);
 uint8_t most_poly_flags(struct most_ctx *c, struct most_term *t, uint8_t area);
+/* colours a bitmap is cut to before coding, 0 = none: the pref bmp_colours (1 = none), else the profile's (0 since 0.5.7: the
+ * client cuts its own pixels if it wants fewer); 0 for format 0x81, which is never cut. Also what chs_bitmap_info.colours reports */
+uint8_t most_bmp_colours(const struct most_ctx *c, const struct chs_profile_bitmap *b);
 uint8_t most_text_roles(struct most_ctx *c, struct most_term *t, uint8_t area);
 uint16_t most_bar_handle(struct most_ctx *c, struct most_term *t);
 void most_buffer(struct most_ctx *c, struct most_term *t, uint16_t *w, uint16_t *h, uint8_t *src);

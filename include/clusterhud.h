@@ -192,7 +192,9 @@ struct chs_bitmap_info {
   uint8_t  supported;        /* 0: no bitmaps here, the rest is zero */
   uint8_t  source;           /* CHS_SRC_* of the boxes below */
   uint8_t  native_format;    /* CHS_PIX_* the unit takes; the service converts */
-  uint8_t  colours;          /* colours left after conversion, 0 = all */
+  uint8_t  colours;          /* colours the service cuts a picture to, 0 = none: the pixels go as given (within native_format,
+                                ARGB1555 keeps 32768); since 0.5.7 0 everywhere unless a tester sets pref bmp_colours.
+                                A client that wants fewer colours cuts its own pixels before chs_bitmap */
   uint8_t  transparency;     /* 1: alpha 0 shows what is underneath */
   uint8_t  replaces;         /* 1: a new picture replaces the old one, no layering */
   uint8_t  most_tx;          /* transmission type bitmaps go out with, 0xFF n/a */

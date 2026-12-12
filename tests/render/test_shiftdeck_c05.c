@@ -1,8 +1,9 @@
 /* test_shiftdeck_c05.c - the 0x83 encoder on a ShiftDeck strip (iDriveDeck's cluster/HUD picture: gear, shift bar, RPM figure,
  * 356 x 96 as on the MINI digital cluster) against HMIEmu's hudterm.rle16 of the same picture, byte for byte. The fixture
  * fixtures/shiftdeck_356x96_shift.rgb is the reference design's picture (raw RGB); .mini-digital.rle16 is hudterm.rle16 of it
- * with red and blue swapped (blue first, as that unit wants), without the 4-byte size header. The strip has at most 8 colours,
- * so the profile's 8-colour cut must change nothing. Usage: test_shiftdeck_c05 <fixture dir>. */
+ * with red and blue swapped (blue first, as that unit wants), without the 4-byte size header. The service sends it uncut
+ * (colours 0, the default since 0.5.7); the strip has at most 8 colours, so a tester's 8-colour cut (pref bmp_colours) must change
+ * nothing either. Usage: test_shiftdeck_c05 <fixture dir>. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
