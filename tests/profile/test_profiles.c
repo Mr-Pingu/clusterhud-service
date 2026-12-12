@@ -122,7 +122,7 @@ static void test_specific(void) {
   if (chs_profile_find("supra-mid"))
     CHECK(chs_profile_find("supra-mid")->quirks & CHS_QUIRK_DOUBLE_ANSWER, "supra DOUBLE_ANSWER");
   if (chs_profile_find("mini-digital"))
-    CHECK(chs_profile_find("mini-digital")->quirks == (CHS_QUIRK_POLY_FIRST_POINT | CHS_QUIRK_NO_TX0 | CHS_QUIRK_C05_BGR),
+    CHECK(chs_profile_find("mini-digital")->quirks == (CHS_QUIRK_POLY_FIRST_POINT | CHS_QUIRK_NO_TX0 | CHS_QUIRK_C05_BGR | CHS_QUIRK_KOMBI_NAV | CHS_QUIRK_FRAMES_EXCL),
           "mini-digital quirks");
 }
 

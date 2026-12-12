@@ -6,7 +6,7 @@
 
 const struct chs_profile chs_profile_mini_digital = {
   .family = "mini-digital",
-  .quirks = CHS_QUIRK_POLY_FIRST_POINT | CHS_QUIRK_NO_TX0 | CHS_QUIRK_C05_BGR,
+  .quirks = CHS_QUIRK_POLY_FIRST_POINT | CHS_QUIRK_NO_TX0 | CHS_QUIRK_C05_BGR | CHS_QUIRK_KOMBI_NAV | CHS_QUIRK_FRAMES_EXCL,
   /* POLY_FIRST_POINT: a filled polygon whose first point lies on a straight
    * upward edge stops the display; drop straight-line points before sending.
    * NO_TX0: type 0 answers ErrorAck 0x41, type 4 only.

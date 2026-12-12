@@ -1283,6 +1283,7 @@ static void t_bitmap(void)
   cluster(0x0101, 0);
   CHECK(open_be() == 0);
   run(500);
+  CHECK(count("702:") == 0); /* nothing to draw yet: the view is left alone */
   clear_log();
   p.x = 0;
   p.y = 0;
@@ -1296,8 +1297,62 @@ static void t_bitmap(void)
   CHECK(count(" t1 c05:0013000000008301") == 1 && count(" t1 c05:") == 1 && count(" b c05:") == 0 && count(" t0 c05:") == 0);
   CHECK(count("00 batch ") >= 1); /* the frame and SetVisibility calls still in batches */
   CHECK(count("204:001001") == 1 && count("204:001301") == 1 && count("20e:00140013") == 1); /* frame 3 + 0x13 shown, swapped in */
+  /* CHS_QUIRK_KOMBI_NAV: the cluster's navigation view selected first, E0/0 702 Set 04 00 (big-endian), once in this run */
+  CHECK(count("fbe0.00 op0 tx0 702:0400") == 1 && count("702:0004") == 0);
+  clear_log();
+  run(31000);
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(2000);
+  dump("minidig_map2");
+  CHECK(count("fbe0.00 op0 tx0 702:0400") == 1); /* again after 30 s while pictures go */
   p.w = 360;
   CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_E_TOO_BIG && lim.what == CHS_LIM_WIDTH && lim.limit == 356);
+  close_be();
+  /* CHS_QUIRK_FRAMES_EXCL: the arrow drawn, then the map: the guidance frame (1) goes off and stays off while the map is up; the
+   * map cleared, the arrow comes back */
+  wipe();
+  set_pref("family", "mini-digital");
+  cluster(0x0101, 0);
+  CHECK(open_be() == 0);
+  run(500);
+  {
+    struct chs_guidance gg = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "Ringstrasse", 1);
+    show(CHS_DISPLAY_CLUSTER, &gg);
+    run(2000);
+    CHECK(count("204:000101") == 1 && count("21d:") >= 1);
+    clear_log();
+    p.w = 356;
+    CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+    run(3000);
+    CHECK(count("204:000100") == 1 && count(" t1 c05:") == 1);
+    clear_log();
+    gg = guid(CHS_MAN_TURN, CHS_DIR_LEFT, 150, "Ringstrasse", 2);
+    show(CHS_DISPLAY_CLUSTER, &gg);
+    run(2000);
+    CHECK(count("204:000101") == 0 && count("21d:") == 0); /* nothing of the arrow while the map is up */
+    clear_log();
+    B->clear(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP);
+    run(3000);
+    CHECK(count("204:000101") == 1); /* the arrow back */
+  }
+  close_be();
+  /* switch kombi_nav 0: the view is never touched */
+  wipe();
+  set_pref("family", "mini-digital");
+  set_pref("kombi_nav", "0");
+  cluster(0x0101, 0);
+  CHECK(open_be() == 0);
+  run(500);
+  p.w = 356;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(4000);
+  CHECK(count(" t1 c05:") == 1 && count("702:") == 0);
+  close_be();
+  wipe();
+  set_pref("family", "mini-digital");
+  cluster(0x0101, 0);
+  CHECK(open_be() == 0);
+  run(500);
   close_be();
   /* switch bmp_tx 4: the picture in the type 4 batches, 390-byte records */
   wipe();

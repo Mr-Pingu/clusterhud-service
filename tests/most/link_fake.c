@@ -158,6 +158,11 @@ static int fake_send(struct most_link *l, uint16_t dst, uint8_t fb, uint8_t inst
   struct fake *f = (struct fake *)l;
   char head[16];
   (void)dst, (void)op;
+  if (fb != MOST_FB_HUD) { /* another FBlock (KombiSelection): logged with its FBlock and op, not answered */
+    snprintf(head, sizeof head, "fb%02x.%02x op%u tx%u", fb, inst, op, tx);
+    hexline(f, head, fkt, d, n);
+    return 0;
+  }
   snprintf(head, sizeof head, "%02x t%u", inst, tx);
   hexline(f, head, fkt, d, n);
   f->calls++;

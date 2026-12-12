@@ -295,6 +295,8 @@ static void read_prefs(struct most_ctx *c)
   c->tx_mix = (uint8_t)!(most_pref_word(c, "most_mix", w, sizeof w) == 0 && w[0] == '0' && !w[1]);
   if (!c->tx_mix) most_log(c, 1, "most: every call with the MOST High type (switch most_mix 0)");
   c->sel_poll = (uint8_t)(most_pref_word(c, "hud_sel_poll", w, sizeof w) == 0);
+  c->knav_off = (uint8_t)(most_pref_word(c, "kombi_nav", w, sizeof w) == 0 && w[0] == '0');
+  if (c->knav_off) most_log(c, 0, "most: switch kombi_nav 0: the cluster's navigation view is not selected before pictures");
   c->pref_col = 0;
   if (most_pref_num(c, "bmp_colours", v, 1) == 1 && v[0] >= 1 && v[0] <= 255) { /* 1: no cut, all 32768 colours of RGB555 */
     c->pref_col = (uint8_t)v[0];

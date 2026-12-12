@@ -325,6 +325,30 @@ static int is_pic_call(uint16_t fkt)
   return fkt == F_POLYGON || fkt == F_REMOVEALL || fkt == F_SWITCHVIS;
 }
 
+/* CHS_QUIRK_KOMBI_NAV (MINI digital, unit 6690): its junction view 0x13 and guidance frames show only while the cluster's
+ * KombiSelection is "navigation" (0x0400). The head unit sets it with E0/0 702 Set, exactly 2 bytes, big-endian 04 00: the
+ * graphics unit hands it to its function processor (link 1B36), which sends KombiSelection back (link 1A1D; HMIEmu, read from the
+ * 6690 / 668e images and run 2026-12-12). 00 04 takes the view away. Without it the pictures draw only when the cluster happens to
+ * be in its navigation view (tester's MINI digital: the sample video ran twice out of many). Sent before the first call of a
+ * picture run (a C05, polygon or buffer swap queued; not the set-up) and again every 30 s while pictures go (the driver or the cluster may switch the view). Switch kombi_nav 0: never. */
+static void kombi_nav(struct most_ctx *c, struct most_term *t, uint32_t now)
+{
+  static const uint8_t nav[2] = { 0x04, 0x00 };
+  if (!c->prof || !(c->prof->quirks & CHS_QUIRK_KOMBI_NAV) || c->knav_off || !t->host || !c->link || !c->link->send) return;
+  if (t->knav_ms && chs_since(now, t->knav_ms) < 30000) return;
+  { /* only for pictures: the terminal's set-up at the service's start leaves the cluster's view alone */
+    uint16_t i;
+    for (i = 0; i < t->qn; i++) {
+      uint16_t f = q_at(t, i)->fkt;
+      if (f == F_BITMAP || f == F_POLYGON || f == F_SWITCHVIS) break;
+    }
+    if (i == t->qn) return;
+  }
+  if (!t->knav_ms) most_log(c, 0, "most: %04x: the cluster's navigation view selected (E0/0 702 Set 0400) before our pictures", t->host);
+  t->knav_ms = now | 1u;
+  c->link->send(c->link, t->host, MOST_FB_KOMBI, 0, F_KOMBISEL, MOST_OP_SET, nav, 2, 0);
+}
+
 /* type 4 decided by the answers as they come (a batch_async link, see most_int.h) */
 static int tx4_async(const struct most_ctx *c, const struct most_term *t)
 {
@@ -557,6 +581,7 @@ void term_pump(struct most_ctx *c, struct most_term *t)
       t->bs.active = 0;
       return;
     }
+    kombi_nav(c, t, now);
     {
       struct most_call *k = q_at(t, 0);
       uint8_t tx = k->tx == MOST_TX_TERM ? term_call_tx(c, t, term_tx(c, t), k->flags) : k->tx;

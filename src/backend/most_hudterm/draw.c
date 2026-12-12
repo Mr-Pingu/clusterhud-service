@@ -517,6 +517,29 @@ static void draw_full(struct most_ctx *c, struct most_term *t, const struct chs_
   t->dirty = 1;
 }
 
+/* CHS_QUIRK_FRAMES_EXCL (MINI digital): the guidance frame (TopFrame 1) and frame 3 with the junction view are top frames that
+ * exclude each other. Both shown, they took turns on a car's cluster (2026-12-12: the CarPlay map in the junction view blinked
+ * off and on at its picture rate while the arrow was drawn; the plugin's sample video, which hides frame 1, blinked only before
+ * its first SetVisibility). While a MAP picture is up the guidance frame is hidden and not drawn; the kept drawing comes back
+ * when the map goes. */
+static int map_holds_frames(const struct most_ctx *c, const struct most_term *t)
+{
+  return c->prof && (c->prof->quirks & CHS_QUIRK_FRAMES_EXCL) && t->bmp_shown[CHS_AREA_MAP];
+}
+
+static void guidance_frame_off(struct most_ctx *c, struct most_term *t)
+{
+  if (!t->shown) return;
+  call_hb(c, t, F_SETVIS, t->map.frame, 0);
+  t->shown = 0;
+  t->fresh = 1;
+  t->last_key = 0xFFFFFFFFu;
+  t->last_bar = -1;
+  t->last_text[0][0] = t->last_text[1][0] = t->last_text[2][0] = 1;
+  t->last_text[0][1] = t->last_text[1][1] = t->last_text[2][1] = 0;
+  most_log(c, 1, "most: 82/%02x guidance frame hidden: the map holds the cluster's top frame", t->inst);
+}
+
 /* The kept GUIDANCE drawing onto the terminal: fitted again (the transmission type may have changed its limits), the whole picture
  * when its polygons or their colours changed (or force), else only the texts and the bar that changed. */
 static int draw_apply(struct most_ctx *c, struct most_term *t, int force)
@@ -528,6 +551,11 @@ static int draw_apply(struct most_ctx *c, struct most_term *t, int force)
   uint32_t key;
   int r;
   unsigned i;
+  if (map_holds_frames(c, t)) {
+    guidance_frame_off(c, t);
+    term_end_group(t);
+    return CHS_OK; /* kept: drawn again when the map goes (draw_bitmap_clear) */
+  }
   fit_of(c, t, &f);
   if (in->n_poly) {
     r = chs_fit_drawing(in, &f, dr);
@@ -875,6 +903,7 @@ int draw_bitmap(struct most_ctx *c, struct most_term *t, uint8_t area, const str
   t->bs.buf = out;
   t->bs.start_ms = most_now(c);
   t->bs.active = 1;
+  if (area == CHS_AREA_MAP && c->prof && (c->prof->quirks & CHS_QUIRK_FRAMES_EXCL)) guidance_frame_off(c, t);
   if (c->pref_noclear && t->bmp_shown[area]) {
     t->bs.calls = 0;  /* bmp_noclear: the C05 replaces the slot's picture by itself */
   } else {
@@ -967,4 +996,5 @@ void draw_bitmap_clear(struct most_ctx *c, struct most_term *t, uint8_t area)
   if (!t->side_shown) call_hb(c, t, F_SETVIS, t->names.frame3, 0);
   term_end_group(t);
   t->bmp_shown[area] = 0;
+  if (area == CHS_AREA_MAP && c->prof && (c->prof->quirks & CHS_QUIRK_FRAMES_EXCL) && t->have_d) t->redraw_due = 1; /* the arrow back */
 }

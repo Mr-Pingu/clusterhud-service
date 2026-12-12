@@ -92,6 +92,8 @@ struct chs_profile {
 #define CHS_QUIRK_NO_BAR           0x0040u /* distance bar accepted but shows nothing (F54) */
 #define CHS_QUIRK_TEXT_FIRST       0x0080u /* frames 11-13 layout */
 #define CHS_QUIRK_C05_BGR          0x0100u /* C05 0x83 pictures show red and blue swapped: sent blue first (MINI digital) */
+#define CHS_QUIRK_FRAMES_EXCL      0x0400u /* the guidance frame and the junction view (MAP) never show together: the map wins while up (MINI digital) */
+#define CHS_QUIRK_KOMBI_NAV        0x0200u /* the cluster shows pictures only with its navigation view selected: E0/0 702 Set 0x0400 first (MINI digital) */
 
 const struct chs_profile *chs_profile_find(const char *family); /* NULL if unknown */
 const struct chs_profile *chs_profile_generic(uint8_t transport);

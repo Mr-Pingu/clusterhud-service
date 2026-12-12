@@ -21,6 +21,8 @@
 /* ---- MOST numbers ------------------------------------------------------------------------------------------------------ */
 
 #define MOST_FB_HUD 0x82
+#define MOST_FB_KOMBI 0xE0  /* KombiInterface (the cluster's own FBlock) */
+#define F_KOMBISEL 0x702    /* its KombiSelection, Set: u16 big-endian (CHS_QUIRK_KOMBI_NAV) */
 enum {
   MOST_OP_SET = 0x0,
   MOST_OP_START_RA = 0x6, /* StartResultAck: every HUDTerminal call */
@@ -228,6 +230,7 @@ struct most_term {
   uint16_t sel_val;
   uint32_t sel_lost_ms, sel_rel_ms;
   uint32_t sel_poll_ms;             /* last HUDSelection Get of our own (factory.c) */
+  uint32_t knav_ms;                 /* last KombiSelection Set of ours (CHS_QUIRK_KOMBI_NAV, term.c) */
   uint8_t factory_last;
 
   /* bitmaps */
@@ -275,6 +278,7 @@ struct most_ctx {
   struct chs_drawing kept[2];       /* per terminal: the app's GUIDANCE drawing */
   uint8_t tmp[MOST_SEG_HIGH_MAX + 200]; /* one call assembled for the link (a type-1 C05 of up to 56 KB + header) */
   uint8_t sel_poll;                 /* switch hud_sel_poll: ask HUDSelection every 2 s (factory.c) */
+  uint8_t knav_off;                 /* switch kombi_nav 0: no KombiSelection Set before pictures (CHS_QUIRK_KOMBI_NAV) */
   uint8_t pref_col;                 /* switch bmp_colours: colours of a bitmap after the cut (2..255), a car test; 0 = the profile's */
   uint8_t pref_noclear;             /* switch bmp_noclear 1: no RemoveAll before a C05 once the slot has shown one (C05 replaces it) */
   uint8_t pref_b2b;                 /* a bitmap's RemoveAll not waited for, its C05 right after (default; switch bmp_b2b 0 = off) */
