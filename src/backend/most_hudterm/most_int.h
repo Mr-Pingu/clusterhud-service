@@ -287,9 +287,10 @@ void term_text_override(struct most_ctx *c, struct most_term *t);
 uint16_t most_poly_points(struct most_ctx *c, struct most_term *t);
 uint16_t most_poly_count(struct most_ctx *c, struct most_term *t, uint8_t area);
 uint8_t most_poly_flags(struct most_ctx *c, struct most_term *t, uint8_t area);
-/* colours a bitmap is cut to before coding, 0 = none: the pref bmp_colours (1 = none), else the profile's (0 since 0.5.7: the
- * client cuts its own pixels if it wants fewer); 0 for format 0x81, which is never cut. Also what chs_bitmap_info.colours reports */
-uint8_t most_bmp_colours(const struct most_ctx *c, const struct chs_profile_bitmap *b);
+/* colours a bitmap is cut to before coding, 0 = none: the pref bmp_colours (a tester's override, 1 = none), else the client's
+ * chs_bitmap.colours (2..255; p NULL: none), else the profile's (0 everywhere since 0.5.7); 0 for format 0x81, which is never
+ * cut. With p NULL it is what chs_bitmap_info.colours reports: the cut forced whatever the client asks */
+uint8_t most_bmp_colours(const struct most_ctx *c, const struct chs_profile_bitmap *b, const struct chs_picture *p);
 uint8_t most_text_roles(struct most_ctx *c, struct most_term *t, uint8_t area);
 uint16_t most_bar_handle(struct most_ctx *c, struct most_term *t);
 void most_buffer(struct most_ctx *c, struct most_term *t, uint16_t *w, uint16_t *h, uint8_t *src);

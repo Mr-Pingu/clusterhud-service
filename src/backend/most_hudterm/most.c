@@ -548,10 +548,12 @@ static int most_area_info(void *ctx, uint8_t d, uint8_t a, struct chs_area_info 
   return CHS_OK;
 }
 
-uint8_t most_bmp_colours(const struct most_ctx *c, const struct chs_profile_bitmap *b)
+uint8_t most_bmp_colours(const struct most_ctx *c, const struct chs_profile_bitmap *b, const struct chs_picture *p)
 {
   if (b->c05_format == 0x81) return 0;
   if (c->pref_col) return c->pref_col == 1 ? 0 : c->pref_col;
+  if (!p) return 0;
+  if (p->colours) return p->colours == 1 ? 0 : p->colours;
   return b->colours;
 }
 
@@ -564,7 +566,7 @@ static void fill_probe(struct most_ctx *c, struct most_term *t, const struct chs
   out->supported = 1;
   out->source = CHS_SRC_PROFILE;
   out->native_format = b->native_format;
-  out->colours = most_bmp_colours(c, b);
+  out->colours = most_bmp_colours(c, b, 0);
   out->transparency = b->transparency;
   out->replaces = b->replaces;
   out->slots = b->slots;

@@ -14,8 +14,9 @@
 /* ---- family profile: data only, generated from docs/FAMILIES.md --------- */
 
 struct chs_profile_bitmap {
-  uint8_t  supported, native_format, colours, transparency; /* colours: a median cut the service makes, 0 = none (every profile
-                                                              * since 0.5.7: the client decides, pref bmp_colours overrides) */
+  uint8_t  supported, native_format, colours, transparency; /* colours: a cut for pictures whose client asks none, 0 = none
+                                                              * (every profile since 0.5.7: chs_bitmap.colours decides, pref
+                                                              * bmp_colours overrides both) */
   uint8_t  replaces, most_tx, slots, nominal_covers;
   uint8_t  extended_covers, c05_format, reserved[2];
   uint32_t surface;            /* MOST handle or SOME/IP resource the picture goes to, 0 = learnt */
@@ -115,7 +116,8 @@ struct chs_env {
 #define CHS_CHG_PROBE   0x08u /* a measured bitmap figure came in */
 
 /* A decoded or app-supplied picture, always ARGB8888 rows top to bottom. */
-struct chs_picture { int16_t x, y; uint16_t w, h; uint32_t stride; const uint32_t *argb; uint8_t flags, slot; };
+/* colours: the client's chs_bitmap.colours, 2..255 = cut to that many before coding, 0 / 1 = as given */
+struct chs_picture { int16_t x, y; uint16_t w, h; uint32_t stride; const uint32_t *argb; uint8_t flags, slot, colours; };
 
 /* A MOST message another process saw (CHS_M_SEEN, docs/PROTOCOL.md "Factory signs"): addresses, FBlock, instance, function,
  * op, the first n bytes of its data, the whole data's length and its FNV-1a hash. */

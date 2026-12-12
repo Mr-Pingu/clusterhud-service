@@ -1399,9 +1399,11 @@ static unsigned c05_data_bytes(void)
   return sum;
 }
 
-/* 0.5.7: the colour count is the client's. A picture of about 900 colours (248 x 116 gradient) goes uncut by default on the MINI
- * F5x HUD and the MINI digital cluster, chs_bitmap_info.colours says 0; pref bmp_colours 64 still cuts (and is reported), 1 = none */
-static unsigned colours_run(const char *family, uint8_t display, const char *pref, uint8_t *reported, unsigned *want0, unsigned *want64)
+/* 0.5.7: the colour count is the client's (chs_bitmap.colours -> chs_picture.colours). A picture of about 900 colours (248 x 116
+ * gradient) on the MINI F5x HUD and the MINI digital cluster: uncut when the client asks none, cut to 64 when it asks 64; the
+ * tester's pref bmp_colours overrides the client either way (1 = none) and is what chs_bitmap_info.colours reports */
+static unsigned colours_run(const char *family, uint8_t display, const char *pref, uint8_t client, uint8_t *reported, unsigned *want0,
+                            unsigned *want64)
 {
   static uint8_t out[248 * 116 * 4 + 64], scr[248 * 116 * 2];
   struct chs_picture p;
@@ -1413,6 +1415,7 @@ static unsigned colours_run(const char *family, uint8_t display, const char *pre
   p.argb = g_pix;
   p.w = 248;
   p.h = 116;
+  p.colours = client;
   for (y = 0; y < p.h; y++)
     for (x = 0; x < p.w; x++) g_pix[y * p.w + x] = 0xff000080u | (uint32_t)x << 16 | (uint32_t)(y * 2) << 8;
   *want0 = (unsigned)chs_c05_rle16x(&p, 0, (uint8_t)mini_digital, out, sizeof out, scr);
@@ -1443,26 +1446,26 @@ static void t_bitmap_colours(void)
     { "mini-f5x-hud", CHS_DISPLAY_HUD }, { "mini-digital", CHS_DISPLAY_CLUSTER } };
   unsigned k, n, w0, w64;
   uint8_t rep;
-  for (k = 0; k < 2; k++) {
-    n = colours_run(fam[k].family, fam[k].display, 0, &rep, &w0, &w64);
-    CHECK(rep == 0);
-    STUB(n > 0);
+  static const struct { const char *pref; uint8_t client, rep, cut; } cs[] = {
+    { 0, 0, 0, 0 },     /* nothing asked: as given */
+    { 0, 1, 0, 0 },     /* 1: as given */
+    { 0, 64, 0, 64 },   /* the client asks 64 */
+    { "64", 0, 64, 64 }, /* the tester forces 64 */
+    { "1", 64, 0, 0 },  /* the tester forces none over the client's 64 */
+  };
+  unsigned j;
+  for (k = 0; k < 2; k++)
+    for (j = 0; j < sizeof cs / sizeof cs[0]; j++) {
+      n = colours_run(fam[k].family, fam[k].display, cs[j].pref, cs[j].client, &rep, &w0, &w64);
+      CHECK(rep == cs[j].rep);
+      STUB(n > 0);
 #ifdef MOST_REAL_RENDER
-    CHECK(w0 != w64);                 /* the cut would show in the size */
-    if (n != w0) fprintf(stderr, "%s: %u data bytes, uncut %u, 64 colours %u\n", fam[k].family, n, w0, w64);
-    CHECK(n == w0);                   /* coded as given */
+      CHECK(w0 != w64); /* the cut shows in the size */
+      if (n != (cs[j].cut ? w64 : w0))
+        fprintf(stderr, "%s case %u: %u data bytes, uncut %u, 64 colours %u\n", fam[k].family, j, n, w0, w64);
+      CHECK(n == (cs[j].cut ? w64 : w0));
 #endif
-    n = colours_run(fam[k].family, fam[k].display, "64", &rep, &w0, &w64);
-    CHECK(rep == 64);
-#ifdef MOST_REAL_RENDER
-    CHECK(n == w64);
-#endif
-    n = colours_run(fam[k].family, fam[k].display, "1", &rep, &w0, &w64);
-    CHECK(rep == 0);
-#ifdef MOST_REAL_RENDER
-    CHECK(n == w0);
-#endif
-  }
+    }
   (void)n;
 }
 

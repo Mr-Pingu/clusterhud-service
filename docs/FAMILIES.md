@@ -62,7 +62,7 @@ Reference documents for the detail behind these tables:
 | Bitmap origin range | x down to -158 | car |
 | Bitmap extended box | about 410x119 visible at x = -158, y = 0 | car |
 | Extended covers | GUIDANCE (layer order frame3 > frame2/frame1; speed and limit stay on top) | car |
-| Colours after conversion | none since 0.5.7: the picture's own colours (within ARGB1555), a client that wants fewer cuts its pixels itself; up to 0.5.6 8 (median cut), which banded smooth pictures, while 64, 128 and no cut looked better at about the same time. The tester pref `bmp_colours` still forces a cut | car 2026-12-09 |
+| Colours after conversion | the client's `chs_bitmap.colours` since 0.5.7: the service median-cuts to that many (2..255), 0 = as given (within ARGB1555); up to 0.5.6 always 8, which banded smooth pictures, while 64, 128 and no cut looked better at about the same time. The tester pref `bmp_colours` overrides the client | car 2026-12-09 |
 | Segment bytes | 438 per call on the control channel; over MOST High (type 1) one call of 2002 bytes and more: the unit JOINS the blocks (one C05 of ~20 KB drew whole; both emulators draw only the first 2002 bytes) | car 2026-12-09 |
 | Segment cap (pref) | `bmp_seg_max` holds every C05 segment to at most that many bytes (64 up to the rule; default: the rule alone, 438 here). IDEmu's master mode drops MOST messages of 497 bytes and more on channel 25, so 438 is close to its edge there: `bmp_seg_max 400`. A car needs none | emu |
 | Time per picture | type 0: ~100 ms a call (248x116 bands: 17 calls, 1.8 s); type 1: 7 KB in one call 0.7 s with a first picture's 4 extra calls; later pictures (C05 + one call) 200-400 ms, full width, any colour count | car 2026-12-09 |
@@ -92,7 +92,7 @@ Reference documents for the detail behind these tables:
 | Bitmap box | x / y ignored: a fixed origin about (9, 335) of the 368x480 display; width a multiple of 4; largest fully visible about 359x145, used as 356x144; opaque (no colour key) | emu |
 | Bitmap cap | 60000 bytes compressed (segments past it are dropped) | emu |
 | Segment on MOST High | 57344 bytes (56 KB) a C05 call with type 1: one MOST High block; the cluster grants up to 61 frames of 1006 bytes a block for C05 (60 KB), so a whole full-colour picture goes as one call. Emulation 2026-12-11 (fixed MediaLB model and MOST High stand-in): 4 to 56 KB in one call each drew whole; 60 KB (62 frames) needs a second block and did not draw. Car unmeasured (plugin's Size probe). Type 4 is the default, type 1 the fallback (switch most_tx) | emu |
-| Colours after conversion | none (the client's), as the MINI F54 HUD; 8 up to 0.5.6 | choice |
+| Colours after conversion | the client's `chs_bitmap.colours`, as the MINI F54 HUD; 8 up to 0.5.6 | choice |
 | Colours | one map for all (5 = green) | emu |
 | Colour table | HUD_COLOURS.md MINI digital: one table for cluster and HUD, day and night; tones route 5, context 5, effect 5 | fw |
 | Picture-in-picture | none (layout constant 3) | emu |
