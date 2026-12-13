@@ -40,6 +40,8 @@ struct fake {
   uint16_t refuse_fkt;            /* refuse calls of this function ... */
   uint8_t refuse_n;               /* ... this many times (0xFF: always) */
   uint16_t refuse_h_lo, refuse_h_hi; /* refuse every call but ImageGetSize on handles lo..hi (handles a 6WB does not have) */
+  uint8_t mute_c04;               /* ImageGetSize not answered (a HUD that starts late) */
+  uint8_t fail_send;              /* every call fails at the link (returns -1, nothing goes out) */
   uint8_t echo;                   /* our calls come back as the head unit's node 0x2000 sends them */
   uint8_t hmi_echo;               /* ... are seen by the HMI only (the F54 over DSI): queued in hq for the test to forward (SEEN) */
   struct { uint8_t inst, n; uint16_t fkt; uint32_t full, hash; uint8_t d[32]; } hq[256];
@@ -116,6 +118,7 @@ static void answer(struct fake *f, uint8_t inst, uint16_t fkt, const uint8_t *d,
     fake_push(f, host, self, MOST_FB_HUD, inst, fkt, MOST_OP_ERRORACK, 1, a, 3);
     return;
   }
+  if (fkt == F_GETSIZE && f->mute_c04) return;
   if (fkt == F_GETSIZE && n >= 2) {
     uint16_t h = (uint16_t)(d[0] << 8 | d[1]), w = 0, ht = 0;
     unsigned i, k = 0;
@@ -158,6 +161,7 @@ static int fake_send(struct most_link *l, uint16_t dst, uint8_t fb, uint8_t inst
   struct fake *f = (struct fake *)l;
   char head[16];
   (void)dst, (void)op;
+  if (f->fail_send) return -1;
   if (fb != MOST_FB_HUD) { /* another FBlock (KombiSelection): logged with its FBlock and op, not answered */
     snprintf(head, sizeof head, "fb%02x.%02x op%u tx%u", fb, inst, op, tx);
     hexline(f, head, fkt, d, n);

@@ -153,6 +153,7 @@ struct most_inflight {
   uint16_t fkt, expect, got;
   uint32_t sent_ms, ans_ms;
   uint16_t fk[64];
+  uint8_t rk[64];                  /* their entries in recent[] (a batch that did not go out: unnote) */
 };
 
 struct most_bmpstream {
@@ -200,6 +201,8 @@ struct most_term {
   uint16_t meas_h, meas_w, meas_ht;
   uint8_t meas_ok, meas_err;
   uint32_t meas_ms;
+  uint8_t meas_tries, meas_listen; /* the size series (PR #37): asks so far; a late answer still taken for meas_h */
+  uint32_t meas_next;              /* when the next ask of the series goes */
   uint32_t pic5;                    /* buffer 5's size answer, w << 16 | h (compact bars, PR #39) */
 
   /* what is believed to be on screen */

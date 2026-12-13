@@ -2275,6 +2275,76 @@ static void t_tx4_flush(void)
   close_be();
 }
 
+/* nbtevo PR #37 (FreZZZeR), in the service: another client's size question is no drawing; a late HUD's size is asked again and a
+ * late answer taken; a call that did not go out is not an echo. */
+static void t_pr37(void)
+{
+  struct chs_area_info ai;
+  struct chs_guidance g = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "Ringstrasse", 1);
+  const uint8_t q1f[] = { 0, 0x1f, 1 }, q5[] = { 0, 5 }, frame_on[] = { 0, 1, 1 };
+  /* 1: getters of another client: neither the BMW navigation nor a 6WB */
+  wipe();
+  set_pref("most_tx", "0");
+  cluster(0x0101, 0);
+  fake_size(F, 5, 199, 129);
+  CHECK(open_be() == 0);
+  run(3000);
+  show(CHS_DISPLAY_HUD, &g);
+  run(1000);
+  clear_log();
+  fake_inject(0x0103, 0x0101, 0x82, 0, F_GETSIZE, MOST_OP_START_RA, q1f, sizeof q1f);
+  fake_inject(0x0103, 0x0101, 0x82, 0, F_GETSIZE, MOST_OP_START_RA, q5, sizeof q5);
+  run(100);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0 && bcount("other client") == 0 && bcount("6WB") == 0);
+  /* a drawing call to another device's 82/00 (not the terminal we draw on): not counted either */
+  fake_inject(0x0103, 0x0155, 0x82, 0, F_SETVIS, MOST_OP_START_RA, frame_on, sizeof frame_on);
+  run(100);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0 && bcount("other client") == 0);
+  close_be();
+  /* 2: no size answer at first: drawing is not held after the first window, asked again, the late answer taken */
+  wipe();
+  set_pref("family", "mini-f5x-hud");
+  set_pref("most_tx", "0");
+  cluster(0x0101, 0);
+  fake_size(F, 5, 126, 77);
+  F->mute_c04 = 1;
+  CHECK(open_be() == 0);
+  run(3000);
+  CHECK(bcount("no answer for the picture buffer 5's size") == 1);
+  B->area_info(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &ai);
+  CHECK(ai.source != CHS_SRC_MEASURED);
+  show(CHS_DISPLAY_HUD, &g);
+  run(500);
+  CHECK(count("21d:") >= 1); /* drawn with the guessed box meanwhile */
+  run(3000);
+  CHECK(bcount("size asked again (2 of 5)") == 1 && bcount("size asked again (3 of 5)") == 1);
+  F->mute_c04 = 0;
+  run(6000);
+  CHECK(bcount("picture buffer 5 is 126 x 77 (asked again)") == 1);
+  B->area_info(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &ai);
+  CHECK(ai.source == CHS_SRC_MEASURED);
+  run(20000);
+  CHECK(bcount("size asked again (5 of 5)") == 0); /* the series ends with the answer */
+  close_be();
+  /* 3: a call that failed at the link is no echo: the same call of BMW's right after counts as another client's */
+  wipe();
+  set_pref("family", "mini-f5x-hud");
+  set_pref("most_tx", "0");
+  cluster(0x0101, 0);
+  fake_size(F, 5, 120, 72);
+  CHECK(open_be() == 0);
+  run(3000);
+  F->fail_send = 1;
+  show(CHS_DISPLAY_HUD, &g);
+  run(300);
+  F->fail_send = 0;
+  clear_log();
+  fake_inject(0x2000, 0x0101, 0x82, 0, F_SETVIS, MOST_OP_START_RA, frame_on, sizeof frame_on);
+  run(50);
+  CHECK(bcount("other client on 82/00: 2000") == 1);
+  close_be();
+}
+
 int main(void)
 {
   const char *h = getenv("CLUSTERHUD_HOME");
@@ -2326,6 +2396,7 @@ int main(void)
   T(t_measure_order);
   T(t_null_parity);
   T(t_outline);
+  T(t_pr37);
   printf("%d checks, %d failed\n", g_checks, g_fail);
   return g_fail ? 1 : 0;
 }

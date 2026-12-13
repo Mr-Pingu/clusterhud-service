@@ -427,8 +427,14 @@ static void most_tick(void *ctx)
     most_log(c, 1, "most: MOST client registered, device %04x", c->link->self);
   }
   if (c->link->registry && (c->term[0].host != c->link->host_of[0] || c->term[1].host != c->link->host_of[1])) {
+    uint16_t was[2];
+    was[0] = c->term[0].host;
+    was[1] = c->term[1].host;
     most_log(c, 1, "most: registry: 82/00 at %04x, 82/02 at %04x", c->link->host_of[0], c->link->host_of[1]);
     most_bind_terms(c);
+    /* a terminal at another device, or back: its picture buffer's size is asked again (a new series, PR #37) */
+    for (i = 0; i < 2; i++)
+      if (c->term[i].host && c->term[i].host != was[i] && c->term[i].map_known) c->term[i].measure_due = 1;
     most_changed(c, CHS_CHG_CAPS);
   }
   for (round = 0; round < 8; round++) {
