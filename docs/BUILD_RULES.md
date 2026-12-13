@@ -16,9 +16,11 @@ QNX 6.5, ARMv7, two nodes. No vendor SDK is needed; the build is the one nbtevo-
 
 ```
 clang -target armv7-none-eabi -march=armv7-a -mfloat-abi=soft -ffreestanding -fPIC -Os
-      -mno-unaligned-access -fno-exceptions -fno-rtti -nostdlib
+      -mno-unaligned-access -fno-exceptions -fno-rtti -nostdlib -nostdinc++
 ld.lld -shared --allow-shlib-undefined   (against soname stand-ins for libc.so.3)
 ```
+
+The tools are one pinned upstream LLVM (`toolchain.txt`, sourced by `build.sh` through `toolchain.sh`; `LLVM=<prefix>`; another version stops the build). Never Apple's clang or a rustup lld.
 
 Everything that goes to the unit follows these rules:
 
