@@ -272,6 +272,7 @@ static void area_draw(uint8_t d, uint8_t a, struct svc_session *s, uint8_t kinds
       p.argb = (const uint32_t *)sess_pic_data(ar);
       p.flags = ar->pic_flags;
       p.slot = ar->pic_slotno;
+      p.colours = ar->pic_colours;
       if (nominal_only) { /* never with the extended flag, and only if it fits the nominal box */
         p.flags &= (uint8_t)~CHS_BMP_EXTENDED;
         rc = nominal_fit(d, a, &p, &lim);

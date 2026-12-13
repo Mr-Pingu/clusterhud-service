@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "../../src/backend/most_hudterm/most_int.h"
+#include "../../src/render/render.h"
 
 struct fake;
 struct fake *fake_reset(uint16_t host0, uint16_t host2, char *log, unsigned cap);
@@ -1457,6 +1458,89 @@ static void seg_max_run(const char *max, unsigned *longest, unsigned *calls, uin
   close_be();
 }
 
+/* data bytes of every C05 call in the log (the 10-byte segment header taken off) */
+static unsigned c05_data_bytes(void)
+{
+  const char *q = LOG;
+  unsigned sum = 0, len;
+  while ((q = strstr(q, " c05:")) != 0) {
+    q += 5;
+    for (len = 0; q[len] && q[len] != '\n'; len++) {}
+    if (len / 2 > 10) sum += len / 2 - 10;
+  }
+  return sum;
+}
+
+/* 0.5.7: the colour count is the client's (chs_bitmap.colours -> chs_picture.colours). A picture of about 900 colours (248 x 116
+ * gradient) on the MINI F5x HUD and the MINI digital cluster: uncut when the client asks none, cut to 64 when it asks 64; the
+ * tester's pref bmp_colours overrides the client either way (1 = none) and is what chs_bitmap_info.colours reports */
+static unsigned colours_run(const char *family, uint8_t display, const char *pref, uint8_t client, uint8_t *reported, unsigned *want0,
+                            unsigned *want64)
+{
+  static uint8_t out[248 * 116 * 4 + 64], scr[248 * 116 * 2];
+  struct chs_picture p;
+  struct chs_limit lim;
+  struct chs_bitmap_info bi;
+  unsigned x, y, got;
+  int mini_digital = family[5] == 'd';
+  memset(&p, 0, sizeof p);
+  p.argb = g_pix;
+  p.w = 248;
+  p.h = 116;
+  p.colours = client;
+  for (y = 0; y < p.h; y++)
+    for (x = 0; x < p.w; x++) g_pix[y * p.w + x] = 0xff000080u | (uint32_t)x << 16 | (uint32_t)(y * 2) << 8;
+  *want0 = (unsigned)chs_c05_rle16x(&p, 0, (uint8_t)mini_digital, out, sizeof out, scr);
+  *want64 = (unsigned)chs_c05_rle16x(&p, 64, (uint8_t)mini_digital, out, sizeof out, scr);
+  wipe();
+  set_pref("family", family);
+  set_pref("most_tx", "0");
+  if (pref) set_pref("bmp_colours", pref);
+  cluster(0x0101, 0);
+  fake_size(F, 0x13, mini_digital ? 356 : 250, mini_digital ? 144 : 116);
+  CHECK(open_be() == 0);
+  run(200);
+  memset(&bi, 0, sizeof bi);
+  CHECK(B->bitmap_probe(C, display, CHS_AREA_MAP, &bi) >= 0 && bi.supported);
+  *reported = bi.colours;
+  clear_log();
+  CHECK(B->show_bitmap(C, display, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(6000);
+  CHECK(B->busy(C, display, CHS_AREA_MAP) == 0);
+  got = c05_data_bytes();
+  close_be();
+  return got;
+}
+
+static void t_bitmap_colours(void)
+{
+  static const struct { const char *family; uint8_t display; } fam[] = {
+    { "mini-f5x-hud", CHS_DISPLAY_HUD }, { "mini-digital", CHS_DISPLAY_CLUSTER } };
+  unsigned k, n, w0, w64;
+  uint8_t rep;
+  static const struct { const char *pref; uint8_t client, rep, cut; } cs[] = {
+    { 0, 0, 0, 0 },     /* nothing asked: as given */
+    { 0, 1, 0, 0 },     /* 1: as given */
+    { 0, 64, 0, 64 },   /* the client asks 64 */
+    { "64", 0, 64, 64 }, /* the tester forces 64 */
+    { "1", 64, 0, 0 },  /* the tester forces none over the client's 64 */
+  };
+  unsigned j;
+  for (k = 0; k < 2; k++)
+    for (j = 0; j < sizeof cs / sizeof cs[0]; j++) {
+      n = colours_run(fam[k].family, fam[k].display, cs[j].pref, cs[j].client, &rep, &w0, &w64);
+      CHECK(rep == cs[j].rep);
+      STUB(n > 0);
+#ifdef MOST_REAL_RENDER
+      CHECK(w0 != w64); /* the cut shows in the size */
+      if (n != (cs[j].cut ? w64 : w0))
+        fprintf(stderr, "%s case %u: %u data bytes, uncut %u, 64 colours %u\n", fam[k].family, j, n, w0, w64);
+      CHECK(n == (cs[j].cut ? w64 : w0));
+#endif
+    }
+  (void)n;
+}
+
 static void t_bitmap_seg_max(void)
 {
   unsigned l0, n0, l1, n1, l2, n2;
@@ -2229,6 +2313,7 @@ int main(void)
   T(t_sel_poll);
   T(t_bitmap);
   T(t_bitmap_seg_max);
+  T(t_bitmap_colours);
   T(t_tones);
   T(t_limits);
   T(t_bar);

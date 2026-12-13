@@ -1143,10 +1143,11 @@ static void t_bitmap(void)
   m.h = 2;
   m.frame = 1;
   m.bytes = 32;
+  m.colours = 64; /* the client's colour count reaches the back end */
   shm_put(&a, 1, 2, 1, px, 32);
   CHECK_EQ(shm_taken(&a, 1, 2), 0);
   CHECK_EQ(cl_ack(&a, CHS_M_BITMAP, &m, sizeof m), CHS_OK);
-  CHECK_EQ(fk_count("0:show_bitmap d=1 a=2 4x2 x=3 y=-5 px=aabbccdd"), 1);
+  CHECK_EQ(fk_count("0:show_bitmap d=1 a=2 4x2 x=3 y=-5 px=aabbccdd fl=0 col=64"), 1);
   CHECK_EQ(shm_taken(&a, 1, 2), 1); /* the handshake: the client may write the next one */
   CHECK(cl_has_event(&a, CHS_EV_OWNED));
   /* the file already holds a newer frame than this message: wait for the newer message */

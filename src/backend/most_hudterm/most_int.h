@@ -279,7 +279,7 @@ struct most_ctx {
   uint8_t tmp[MOST_SEG_HIGH_MAX + 200]; /* one call assembled for the link (a type-1 C05 of up to 56 KB + header) */
   uint8_t sel_poll;                 /* switch hud_sel_poll: ask HUDSelection every 2 s (factory.c) */
   uint8_t knav_off;                 /* switch kombi_nav 0: no KombiSelection Set before pictures (CHS_QUIRK_KOMBI_NAV) */
-  uint8_t pref_col;                 /* switch bmp_colours: colours of a bitmap after the cut (2..255), a car test; 0 = the profile's */
+  uint8_t pref_col;                 /* switch bmp_colours: colours of a bitmap after the cut (2..255), 1 no cut, a tester's override; 0 = the profile's (0 = none) */
   uint8_t pref_noclear;             /* switch bmp_noclear 1: no RemoveAll before a C05 once the slot has shown one (C05 replaces it) */
   uint8_t pref_b2b;                 /* a bitmap's RemoveAll not waited for, its C05 right after (default; switch bmp_b2b 0 = off) */
   uint8_t pref_bmp_tx4;             /* switch bmp_tx 4: a profile's bmp.most_tx 1 ignored, bitmaps in the type 4 batches (not BATCH_NO_C05) */
@@ -308,6 +308,10 @@ void term_text_override(struct most_ctx *c, struct most_term *t);
 uint16_t most_poly_points(struct most_ctx *c, struct most_term *t);
 uint16_t most_poly_count(struct most_ctx *c, struct most_term *t, uint8_t area);
 uint8_t most_poly_flags(struct most_ctx *c, struct most_term *t, uint8_t area);
+/* colours a bitmap is cut to before coding, 0 = none: the pref bmp_colours (a tester's override, 1 = none), else the client's
+ * chs_bitmap.colours (2..255; p NULL: none), else the profile's (0 everywhere since 0.5.9); 0 for format 0x81, which is never
+ * cut. With p NULL it is what chs_bitmap_info.colours reports: the cut forced whatever the client asks */
+uint8_t most_bmp_colours(const struct most_ctx *c, const struct chs_profile_bitmap *b, const struct chs_picture *p);
 uint8_t most_text_roles(struct most_ctx *c, struct most_term *t, uint8_t area);
 uint16_t most_bar_handle(struct most_ctx *c, struct most_term *t);
 void most_buffer(struct most_ctx *c, struct most_term *t, uint16_t *w, uint16_t *h, uint8_t *src);
