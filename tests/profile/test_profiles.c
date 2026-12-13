@@ -96,7 +96,8 @@ static void test_specific(void) {
   if (b) {
     CHECK(b->quirks & CHS_QUIRK_BATCH_NO_C05, "6wb quirk BATCH_NO_C05");
     CHECK(b->quirks & CHS_QUIRK_KIND2_GREY, "6wb quirk KIND2_GREY");
-    CHECK(b->quirks & CHS_QUIRK_NEEDS_SETVIS, "6wb quirk NEEDS_SETVIS");
+    CHECK(!(b->quirks & 0x0020u), "6wb: no SetVisibility quirk (removed 0.5.11)");
+    CHECK(b->display[CHS_DISPLAY_HUD].area[CHS_AREA_MAP].bmp.rgb_bits == 0x444, "6wb HUD map: 4096 colours");
     CHECK(b->display[CHS_DISPLAY_HUD].most_inst == 0x02, "6wb HUD instance");
     for (d = 0; d < CHS_DISPLAYS; d++) {
       const struct chs_profile_handles *h = &b->display[d].handles;

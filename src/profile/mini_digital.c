@@ -17,6 +17,7 @@ const struct chs_profile chs_profile_mini_digital = {
       .most_inst = 0x00,        /* Transport: MOST, instance 0x00 */
       .most_tx = 4,             /* Transport: type 4, then type 1 (no type 0) */
       .most_tx_fallback = 1,
+      .pace_ms = 100,            /* Common: pacing 100 ms a call (the F54\'s measured figure, every family) */
       .width = 368,             /* Displays: cluster 368x480 */
       .height = 480,
       /* Colours: one map for all (5 = green); every tone in 5, as this profile has sent since it was written */
