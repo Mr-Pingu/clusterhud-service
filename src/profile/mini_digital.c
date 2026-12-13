@@ -20,9 +20,10 @@ const struct chs_profile chs_profile_mini_digital = {
       .pace_ms = 100,            /* Common: pacing 100 ms a call (the F54\'s measured figure, every family) */
       .width = 368,             /* Displays: cluster 368x480 */
       .height = 480,
-      /* Colours: one map for all (5 = green); every tone in 5, as this profile has sent since it was written */
-      .tone_day = { 5, 5, 5 },
-      .tone_night = { 5, 5, 5 },
+      /* Colours: one map for all. Route white (4), context grey (3), effect green (5), as the MINI F5x HUD. With every tone in 5
+       * (green) every arrow was one colour and Fill / Blink drew nothing visible: the effect colour was the route colour. */
+      .tone_day = { 4, 3, 5 },
+      .tone_night = { 4, 3, 5 },
       /* Colour table: docs/HUD_COLOURS.md, MINI digital cluster: all eight tables of the unit hold the same bytes, so day, night,
        * display and coding change nothing. Index 10 draws nothing (written 0). */
       .colours = 12,

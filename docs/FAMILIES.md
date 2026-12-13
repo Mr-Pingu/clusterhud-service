@@ -97,7 +97,7 @@ Reference documents for the detail behind these tables:
 | Segment on MOST High | 57344 bytes (56 KB) a C05 call with type 1: one MOST High block; the cluster grants up to 61 frames of 1006 bytes a block for C05 (60 KB), so a whole full-colour picture goes as one call. Emulation 2026-12-11 (fixed MediaLB model and MOST High stand-in): 4 to 56 KB in one call each drew whole; 60 KB (62 frames) needs a second block and did not draw. Car unmeasured (plugin's Size probe). Bitmaps go as type 1 while the small calls stay on type 4 (as on the 6WB); switch bmp_tx 4 keeps them in the type 4 batches (390-byte records) | emu |
 | Colours after conversion | the client's `chs_bitmap.colours`, as the MINI F54 HUD; 8 up to 0.5.8 | choice |
 | Colours | one map for all (5 = green) | emu |
-| Colour table | HUD_COLOURS.md MINI digital: one table for cluster and HUD, day and night; tones route 5, context 5, effect 5 | fw |
+| Colour table | HUD_COLOURS.md MINI digital: one table for cluster and HUD, day and night; tones route 4 (white), context 3 (grey), effect 5 (green) | fw |
 | Picture-in-picture | none (layout constant 3) | emu |
 
 ## bmw-6wa — BMW F2x/F3x/F15… with 6WA cluster and HUD

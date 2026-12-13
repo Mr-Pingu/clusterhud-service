@@ -236,6 +236,9 @@ static void test_colours(void) {
   if (dg) {
     const struct chs_profile_display *c = &dg->display[CHS_DISPLAY_CLUSTER];
     CHECK(c->colours == 12 && c->palette_day[5] == 0x64F000 && c->palette_night[5] == 0x64F000, "mini-digital one map, 5 green");
+    CHECK(c->palette_day[c->tone_day[CHS_TONE_ROUTE]] == 0xFCFCFC && c->palette_day[c->tone_day[CHS_TONE_CONTEXT]] == 0x434343 &&
+          c->palette_day[c->tone_day[CHS_TONE_EFFECT]] == 0x64F000 && memcmp(c->tone_day, c->tone_night, 3) == 0,
+          "mini-digital tones: route white, context grey, effect green (three tones, not one colour)");
     chs_profile_area_info(dg, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &ai);
     CHECK(ai.source == CHS_SRC_PROFILE && ai.width == 120 && ai.height == 72, "mini-digital drawing size 120x72 from the profile");
     CHECK(ai.arrow.x == 35 && ai.arrow.y == 15 && ai.arrow.w == 50 && ai.arrow.h == 50, "mini-digital arrow box (35,15)-(85,65)");
