@@ -319,6 +319,16 @@ static void read_prefs(struct most_ctx *c)
   if (c->link->batch_tx1) most_log(c, 1, "most: type 4 batches as our own 0x300 blocks, transmission type 1 (switch batch_tx1)");
   /* tester switch: a C05 replaces the slot's whole picture (HMIEmu 2026-12-11: MINI digital, 6WA, 6WB, 200 in a row without a
    * clear), so after the first picture the RemoveAll is left out: one call per picture instead of two */
+  {
+    uint32_t n = 0;
+    char *q = w;
+    if (most_pref_word(c, "most_trace", w, sizeof w) == 0)
+      while (*q >= '0' && *q <= '9') n = n * 10u + (uint32_t)(*q++ - '0');
+    c->trace_left = n;
+    if (n) most_log(c, 1, "most: DEV: the next %u HUD terminal calls and answers are logged (switch most_trace)", (unsigned)n);
+  }
+  c->pref_layer = (uint8_t)(most_pref_word(c, "bmp_layer", w, sizeof w) == 0 && w[0] == '1' && !w[1]);
+  if (c->pref_layer) most_log(c, 1, "most: DEV: a picture smaller than the box goes to the second surface, shown over the first (switch bmp_layer)");
   c->pref_noclear = (uint8_t)(most_pref_word(c, "bmp_noclear", w, sizeof w) == 0 && w[0] == '1' && !w[1]);
   if (c->pref_noclear) most_log(c, 1, "most: no clear before a bitmap once its slot shows one (switch bmp_noclear)");
   c->pref_bmp_tx4 = (uint8_t)(most_pref_word(c, "bmp_tx", w, sizeof w) == 0 && w[0] == '4' && !w[1]);

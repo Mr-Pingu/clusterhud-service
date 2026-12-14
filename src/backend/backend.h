@@ -113,6 +113,8 @@ struct chs_env {
   /* Tells the core that capabilities, the factory flag or night changed. */
   void     (*changed)(void *core, uint32_t what);
   void     *core;
+  /* (0.5.14; last, so the positional initialisers of the tests stay as they are) From any thread: the service thread is to run its back ends' tick now, not at its next 50 ms one (an answer came in). */
+  void     (*wake)(void);
 };
 #define CHS_CHG_CAPS    0x01u
 #define CHS_CHG_FACTORY 0x02u

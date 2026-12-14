@@ -42,7 +42,7 @@ static int pref(const char *k, char *v, unsigned n)
   if (!strcmp(k, "family") && g_family) { snprintf(v, n, "%s", g_family); return 0; }
   return -1;
 }
-static const struct chs_env g_env = { now_ms, tlog, pref, on_changed, 0 };
+static const struct chs_env g_env = { now_ms, tlog, pref, on_changed, 0, 0 };
 
 /* ---- the B009 / SD / video stand-ins ---- */
 struct fake_sink {

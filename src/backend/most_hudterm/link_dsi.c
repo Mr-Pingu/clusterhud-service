@@ -74,7 +74,7 @@ static const struct chs_env *g_env;
 struct rxe {
   uint16_t src, dst, fkt, n;
   uint8_t fb, inst, op, normal;
-  uint32_t full, hash;
+  uint32_t full, hash, ms;
   uint8_t d[RX_DATA];
 };
 static struct rxe g_ring[RING];
@@ -223,11 +223,13 @@ static void onData(void *self, void *is)
       e->normal = (uint8_t)(tag == 2 && !(val >= 4 && val <= 9)); /* not the send status of a message of ours */
     }
     e->full = an;
+    e->ms = g_env && g_env->now_ms ? g_env->now_ms() : 0;
     e->hash = most_hash(p + 32, an);
     e->n = (uint16_t)(an > RX_DATA ? RX_DATA : an);
     memcpy(e->d, p + 32, e->n);
     __sync_synchronize();
     g_wr = w + 1;
+    if (g_env && g_env->wake) g_env->wake(); /* the answer is acted on now, not at the next 50 ms tick */
   }
 }
 
@@ -367,6 +369,7 @@ static int dsi_poll(struct most_link *l, struct most_rx *rx)
   rx->n = e->n;
   rx->full = e->full;
   rx->hash = e->hash;
+  rx->ms = e->ms;
   rx->d = e->d;
   g_rd = r + 1; /* the entry may be written again only after the next poll: the ring has 63 more */
   return 1;

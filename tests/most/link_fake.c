@@ -29,6 +29,7 @@ struct fake {
   uint8_t mode[2];
   uint8_t refuse_batch;           /* answer 0x300 / a batch with ErrorAck (0x300, 41) */
   uint8_t silent_batch;           /* batches go unanswered (a unit whose MOST High is not carried), single calls are answered */
+  uint8_t silent_c05;             /* C05 picture calls go unanswered until the test pushes the answers (the unit still working on them) */
   uint8_t silent_tx1;             /* type 1 calls go unanswered (no MOST High at all): the fall-back goes on to type 0 */
   uint8_t na41_batch;             /* a batch's records are refused one by one with ErrorAck 0x41 (function not available) */
   uint8_t late_batch;             /* a batch's answers are held until fake_release() (the J5 sends its block late) */
@@ -186,6 +187,7 @@ static int fake_send(struct most_link *l, uint16_t dst, uint8_t fb, uint8_t inst
     return 0;
   }
   if (tx == 1 && f->silent_tx1) return 0;
+  if (f->silent_c05 && fkt == 0xC05) return 0;
   answer(f, inst, fkt, d, n, tx);
   return 0;
 }

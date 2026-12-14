@@ -2042,6 +2042,81 @@ static void t_bitmap_mix(void)
   close_be();
 }
 
+/* 0.5.14: no SetText (0x210) while a C05 picture is up or going out: the texts would queue between its pictures. They are sent once
+ * the picture has been taken away. */
+static void t_no_text_with_bitmap(void)
+{
+  struct chs_picture p;
+  struct chs_limit lim;
+  struct chs_guidance g = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "Ringstrasse", 1);
+  memset(&p, 0, sizeof p);
+  p.argb = g_pix;
+  wipe();
+  set_pref("family", "mini-f5x-hud");
+  set_pref("most_tx", "1");
+  cluster(0x0101, 0);
+  fake_size(F, 0x13, 250, 116);
+  CHECK(open_be() == 0);
+  run(200);
+  p.w = 248;
+  p.h = 116;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE, &p, &lim) == CHS_OK);
+  run(3000);
+  clear_log();
+  show(CHS_DISPLAY_HUD, &g);
+  run(1500);
+  dump("no text with a bitmap");
+  CHECK(count(" 210:") == 0);
+  B->clear(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE);
+  run(2500);
+  show(CHS_DISPLAY_HUD, &g);
+  run(1500);
+  CHECK(count(" 210:") >= 1);
+  close_be();
+}
+
+/* 0.5.14: the clear after a picture waits until the unit has answered every picture sent (it keeps drawing them ~2 s after the app
+ * stopped, over an early clear), and goes once more 0.7 s later */
+static void t_clear_after_answers(void)
+{
+  struct chs_picture p;
+  struct chs_limit lim;
+  unsigned n, i;
+  uint8_t a[3] = { 0, 0, 0 };
+  memset(&p, 0, sizeof p);
+  p.argb = g_pix;
+  wipe();
+  set_pref("family", "mini-f5x-hud");
+  set_pref("most_tx", "1");
+  cluster(0x0101, 0);
+  fake_size(F, 0x13, 250, 116);
+  CHECK(open_be() == 0);
+  run(200);
+  p.w = 248;
+  p.h = 116;
+  F->silent_c05 = 1;
+  clear_log();
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE, &p, &lim) == CHS_OK);
+  run(300);
+  n = count(" c05:");
+  CHECK(n >= 1); /* the picture is out, none of it answered */
+  clear_log();
+  B->clear(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE);
+  run(600);
+  CHECK(count(" 220:") == 0); /* held: the unit has not answered */
+  for (i = 0; i < n; i++)
+    fake_push(F, F->link.host_of[0], F->link.self, MOST_FB_HUD, 0, 0xC05, MOST_OP_RESULTACK, 1, a, 3);
+  F->silent_c05 = 0;
+  run(300);
+  CHECK(count(" 220:") == 1); /* the answers are in: the clear goes */
+  run(1000);
+  dump("clear after answers");
+  CHECK(count(" 220:") == 2); /* and once more */
+  run(1000);
+  CHECK(count(" 220:") == 2);
+  close_be();
+}
+
 /* a bitmap sent on type 4 and refused: the same picture again on the control channel */
 static void t_bitmap_fallback(void)
 {
@@ -2463,6 +2538,8 @@ int main(void)
   T(t_caps_levels);
   T(t_profile_data);
   T(t_bitmap_mix);
+  T(t_no_text_with_bitmap);
+  T(t_clear_after_answers);
   T(t_bitmap_fallback);
   T(t_measure_order);
   T(t_null_parity);

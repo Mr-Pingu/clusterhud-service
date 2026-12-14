@@ -75,6 +75,7 @@ struct most_rx {
   uint16_t n;                   /* bytes in d (may be cut, see hash) */
   uint32_t full;                /* bytes of the message */
   uint32_t hash;                /* FNV-1a over the whole data */
+  uint32_t ms;                  /* the core's clock when the DSI thread had it (0 if the link does not say) */
   const uint8_t *d;
 };
 
@@ -217,6 +218,7 @@ struct most_term {
   uint8_t side_shown, side_n;
   char side_line[2][97];
   uint8_t bmp_shown[CHS_AREAS];
+  uint8_t layer_shown;              /* dev switch bmp_layer: the second picture surface is shown over the first */
   uint8_t bmp_redo;                 /* area + 1 of a picture to send again (after a transmission-type fallback) */
 
   /* texts: coding fallback (1.3.9 #26), Hangul (1.3.11 #27), the navigation's text handles (1.5.0 #28) */
@@ -240,6 +242,11 @@ struct most_term {
 
   /* bitmaps */
   struct most_bmpstream bs;
+  uint8_t bmp_out;                  /* C05 calls sent and not answered yet (0.5.14): the unit stalled for ~18 s when a second picture came before the first one's answer */
+  uint32_t bmp_out_ms;
+  uint8_t bmp_clear_due;            /* area + 1 of a clear held back until the unit has answered the pictures sent (0.5.14) */
+  uint8_t bmp_clear_again;          /* area + 1 of a clear sent once more shortly after (the unit may redraw a queued picture over it) */
+  uint32_t bmp_clear_ms;            /* when that clear went */
   uint16_t bmp_w, bmp_h;            /* measured nominal (C04 on the surface) */
   uint8_t bmp_meas, bmp_err;        /* 0 not asked, 1 asked, 2 answered, 3 refused */
   uint16_t bmp_calls, bmp_ms;       /* the last picture sent */
@@ -286,6 +293,8 @@ struct most_ctx {
   uint8_t knav_off;                 /* switch kombi_nav 0: no KombiSelection Set before pictures (CHS_QUIRK_KOMBI_NAV) */
   uint16_t pref_bits;               /* switch bmp_bits: 0xRGB bits kept a channel of 0x81 pictures, 0x888 none; 0 = the profile's */
   uint8_t pref_col;                 /* switch bmp_colours: colours of a bitmap after the cut (2..255), 1 no cut, a tester's override; 0 = the profile's (0 = none) */
+  uint32_t trace_left;              /* switch most_trace N: the next N calls and answers of the HUD terminal go to the log (a test) */
+  uint8_t pref_layer;               /* dev switch bmp_layer 1 (a test: can two picture surfaces be shown over each other?): a picture smaller than the box goes to the second surface */
   uint8_t pref_noclear;             /* switch bmp_noclear 1: no RemoveAll before a C05 once the slot has shown one (C05 replaces it) */
   uint8_t pref_b2b;                 /* a bitmap's RemoveAll not waited for, its C05 right after (default; switch bmp_b2b 0 = off) */
   uint8_t pref_bmp_tx4;             /* switch bmp_tx 4: a profile's bmp.most_tx 1 ignored, bitmaps in the type 4 batches (not BATCH_NO_C05) */

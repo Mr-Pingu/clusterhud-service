@@ -250,6 +250,9 @@ void term_end_group(struct most_term *t)
 void term_drop_queue(struct most_term *t)
 {
   unsigned keep = t->inf.kind == INF_SINGLE && t->qn ? 1u : 0u; /* the call on the wire stays until its answer */
+  unsigned i;
+  for (i = keep; i < t->qn; i++) /* a C05 dropped here will never be answered: it is no longer waited for (0.5.14) */
+    if (q_at(t, i)->fkt == F_BITMAP && t->bmp_out) t->bmp_out--;
   t->qn = (uint16_t)keep;
 }
 
@@ -336,6 +339,10 @@ static int send_single(struct most_ctx *c, struct most_term *t, const struct mos
     unsigned r = note_sent(c, t, k);
     int rc;
     t->sent++;
+    if (c->trace_left) {
+      c->trace_left--;
+      most_log(c, 1, "trace tx 82/%02x fkt %03x %u bytes type %u", t->inst, k->fkt, (unsigned)n, (unsigned)tx);
+    }
     rc = c->link->send(c->link, t->host, MOST_FB_HUD, t->inst, k->fkt, MOST_OP_START_RA, p, n, tx);
     if (rc < 0) unnote(c, r);
     return rc;
@@ -479,6 +486,10 @@ static unsigned send_batch(struct most_ctx *c, struct most_term *t)
   f->busy = 0;
   f->answered = 0;
   f->sent_ms = most_now(c);
+  if (c->trace_left) {
+    c->trace_left--;
+    most_log(c, 1, "trace tx 82/%02x batch of %u calls, %u bytes", t->inst, (unsigned)taken, (unsigned)len);
+  }
   if (c->link->send_batch(c->link, t->host, t->inst, r, len) < 0) {
     unsigned i;
     for (i = 0; i < taken; i++) unnote(c, f->rk[i]);
@@ -716,6 +727,8 @@ static void observe(struct most_ctx *c, const struct most_rx *rx, int direct)
   if (rx->fb != MOST_FB_HUD) return;
   t = term_of_inst(c, rx->inst);
   if (!t) return;
+  if (direct && rx->fkt == F_BITMAP && rx->src != self && t->bmp_out && (rx->op == MOST_OP_RESULTACK || rx->op == MOST_OP_ERRORACK || rx->op == MOST_OP_ERROR))
+    t->bmp_out--; /* the answer to one C05 call */
   if (c->link->batch_tx1 && direct && rx->dst == self && rx->src != self && rx->fkt == F_BATCH && rx->n >= 2 &&
       rx->op != MOST_OP_ERRORACK &&
       rx->op != MOST_OP_ERROR) {
@@ -782,6 +795,10 @@ static void observe(struct most_ctx *c, const struct most_rx *rx, int direct)
 
 void term_on_rx(struct most_ctx *c, const struct most_rx *rx)
 {
+  if (c->trace_left && rx->fb == MOST_FB_HUD) {
+    c->trace_left--;
+    most_log(c, 1, "trace rx 82/%02x fkt %03x op %x from %04x, it came in at %u", rx->inst, rx->fkt, rx->op, rx->src, (unsigned)rx->ms);
+  }
   observe(c, rx, 1);
 }
 

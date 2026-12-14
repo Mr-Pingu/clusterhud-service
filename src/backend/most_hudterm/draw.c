@@ -18,6 +18,8 @@
  * the effect is 11 (orange FC4400 by day, dark orange C43800 at night on all three cluster tables, docs/HUD_COLOURS.md, issue #54),
  * and on the 6WB's HUD at night or while the HMI has not said, 6 (1.5.2 hudFill: 11 is the route's own orange there). An app that
  * wants another colour names a palette index itself (chs_draw_poly.colour). */
+static int bmp_unanswered(struct most_ctx *c, struct most_term *t);
+static void bmp_clear_calls(struct most_ctx *c, struct most_term *t, uint8_t area);
 static uint8_t tone_colour(struct most_ctx *c, const struct chs_profile_display *pd, uint8_t tone)
 {
   return chs_profile_tone(pd, tone, c->night);
@@ -527,6 +529,7 @@ static void draw_full(struct most_ctx *c, struct most_term *t, const struct chs_
    * every new maneuver; a drawing that only changes its look (an app's fill or blink) leaves them alone */
   for (i = 0; i < 3; i++) {
     const char *s = text_of(in, (uint8_t)(CHS_TEXT_ROAD + i));
+    if (bmp_up(t)) break; /* no text while a C05 picture is up or going out (0.5.14): they would queue between its pictures; sent when it goes */
     if (t->last_text[i][0] == 1 || !chs_seq(s, t->last_text[i])) set_text(c, t, *text_handle(t, i), s);
     chs_scopy(t->last_text[i], s, sizeof t->last_text[i]);
   }
@@ -594,6 +597,7 @@ static int draw_apply(struct most_ctx *c, struct most_term *t, int force)
   } else {
     for (i = 0; i < 3; i++) {
       const char *s = text_of(in, (uint8_t)(CHS_TEXT_ROAD + i));
+      if (bmp_up(t)) break; /* as above */
       if (chs_seq(s, t->last_text[i])) continue;
       set_text(c, t, *text_handle(t, i), s);
       chs_scopy(t->last_text[i], s, sizeof t->last_text[i]);
@@ -647,6 +651,7 @@ void draw_forget(struct most_ctx *c, struct most_term *t)
   t->last_text[0][0] = t->last_text[1][0] = t->last_text[2][0] = 1; /* not known: sent with the next picture */
   t->last_text[0][1] = t->last_text[1][1] = t->last_text[2][1] = 0;
   for (a = 0; a < CHS_AREAS; a++) t->bmp_shown[a] = 0;
+  t->layer_shown = 0;
   t->bs.active = 0;
   term_drop_queue(t);
 }
@@ -661,6 +666,7 @@ static void side_send(struct most_ctx *c, struct most_term *t, const char *const
     for (i = 0; i < 2; i++) call_hb(c, t, F_SETVIS, t->names.side[i], 1);
   }
   for (i = 0; i < 2; i++) {
+    if (bmp_up(t)) break; /* as above: the side texts wait; side_line keeps what the unit has */
     if (!t->side_shown || !chs_seq(s[i], t->side_line[i])) set_text(c, t, t->names.side[i], s[i]);
     if (s[i] != t->side_line[i]) chs_scopy(t->side_line[i], s[i], sizeof t->side_line[i]);
   }
@@ -764,7 +770,7 @@ void draw_step(struct most_ctx *c, struct most_term *t)
       !t->shown && !factory_of(c, t) && t->tx_state != TXS_FAILED)
     measure_start(c, t);
   measure_step(c, t);
-  if (t->bs.active == 2 && term_idle(t)) { /* the picture is out: its figures for bitmap_probe */
+  if (t->bs.active == 2 && term_idle(t) && !bmp_unanswered(c, t)) { /* the picture is out and answered: its figures for bitmap_probe */
     t->bs.active = 0;
     t->bmp_calls = (uint16_t)t->bs.calls;
     t->bmp_ms = (uint16_t)(chs_since(now, t->bs.start_ms) > 65535 ? 65535 : chs_since(now, t->bs.start_ms));
@@ -792,6 +798,15 @@ void draw_step(struct most_ctx *c, struct most_term *t)
     draw_apply(c, t, 0);
   } else if (t->have_d && t->shown && t->drawn_night != c->night && term_idle(t)) {
     draw_apply(c, t, 0); /* day / night: drawn again where a tone's colour changed */
+  }
+  if (t->bmp_clear_due && !bmp_unanswered(c, t)) {
+    uint8_t a = (uint8_t)(t->bmp_clear_due - 1);
+    t->bmp_clear_due = 0;
+    draw_bitmap_clear(c, t, a);
+  } else if (t->bmp_clear_again && !t->bs.active && !bmp_unanswered(c, t) && chs_since(now, t->bmp_clear_ms) >= 700) {
+    uint8_t a = (uint8_t)(t->bmp_clear_again - 1);
+    t->bmp_clear_again = 0;
+    if (!t->bmp_shown[a]) bmp_clear_calls(c, t, a); /* the same clear once more, only if no picture came after it */
   }
   if (t->bmp_redo && !t->bs.active) {
     uint8_t a = (uint8_t)(t->bmp_redo - 1);
@@ -864,6 +879,17 @@ static int limit(struct chs_limit *lim, uint8_t what, int32_t l, int32_t asked)
   return CHS_E_TOO_BIG;
 }
 
+/* The unit answers a 50 KB picture in ~340 ms; a second one sent before that answer, again and again, made it stop for ~18 s (car, 2026-12-14: 6 pictures
+ * a second in flight, trace of the freeze). The next picture waits for the answer to the last C05 call, at most 1.5 s. */
+static int bmp_unanswered(struct most_ctx *c, struct most_term *t)
+{
+  if (!t->bmp_out) return 0;
+  if (chs_since(most_now(c), t->bmp_out_ms) >= 1500) {
+    t->bmp_out = 0;
+    return 0;
+  }
+  return 1;
+}
 int draw_bitmap(struct most_ctx *c, struct most_term *t, uint8_t area, const struct chs_picture *p, struct chs_limit *lim)
 {
   const struct chs_profile_bitmap *b = bmp_of(c, t, area);
@@ -873,11 +899,13 @@ int draw_bitmap(struct most_ctx *c, struct most_term *t, uint8_t area, const str
   uint32_t max, seg, segs, need;
   uint8_t *out;
   int r;
-  uint8_t tx;
+  uint8_t tx, fmt;
   uint8_t d[3];
   if (!b || !b->supported) return CHS_E_UNSUPPORTED;
   if (t->bs.active) return CHS_E_BUSY;
+  if (bmp_unanswered(c, t)) return CHS_E_BUSY;
   if (!p->w || !p->h || !p->argb) return CHS_E_ARG;
+  t->bmp_clear_due = t->bmp_clear_again = 0; /* a new picture: no clear waits any more */
   /* the box the picture has to sit in: nominal (as measured when the profile has none), or the extended one */
   box = b->nominal;
   if (!box.w && t->bmp_meas == 2) {
@@ -900,11 +928,12 @@ int draw_bitmap(struct most_ctx *c, struct most_term *t, uint8_t area, const str
   if ((int32_t)p->h > (int32_t)box.h) return limit(lim, CHS_LIM_HEIGHT, box.h, p->h);
   if (p->x + (int32_t)p->w > xmax) return limit(lim, CHS_LIM_WIDTH, xmax - p->x, p->w);
   if (p->y + (int32_t)p->h > ymax) return limit(lim, CHS_LIM_HEIGHT, ymax - p->y, p->h);
-  need = (uint32_t)p->w * p->h * (b->c05_format == 0x81 ? 4u : 2u);
+  fmt = b->c05_format;
+  need = (uint32_t)p->w * p->h * (fmt == 0x81 ? 4u : 2u);
   if (need > c->scratch_n) return limit(lim, CHS_LIM_BYTES, (int32_t)c->scratch_n, (int32_t)need);
   out = c->comp + (t->slot ? c->comp_n : 0);
   max = b->max_picture_bytes && b->max_picture_bytes < c->comp_n ? b->max_picture_bytes : c->comp_n;
-  r = b->c05_format == 0x81 ? chs_c05_rle32x(p, most_bmp_colours(c, b, p), most_bmp_bits(c, b), out, max, c->scratch)
+  r = fmt == 0x81 ? chs_c05_rle32x(p, most_bmp_colours(c, b, p), most_bmp_bits(c, b), out, max, c->scratch)
                             : chs_c05_rle16x(p, most_bmp_colours(c, b, p),
                                                                     (uint8_t)((c->prof->quirks & CHS_QUIRK_C05_BGR) != 0), out, max, c->scratch);
   if (r < 0) return limit(lim, CHS_LIM_BYTES, (int32_t)max, -r);
@@ -916,10 +945,17 @@ int draw_bitmap(struct most_ctx *c, struct most_term *t, uint8_t area, const str
   t->bs.surf = surface_of(t, b);
   t->bs.other = t->bs.surf == t->names.jv[0] ? t->names.jv[1] : t->names.jv[0];
   t->bs.area = area;
-  t->bs.fmt = b->c05_format ? b->c05_format : 0x83;
+  t->bs.fmt = fmt ? fmt : 0x83;
   t->bs.segs = (uint8_t)segs;
   t->bs.tx = tx;
   t->bs.show = (uint8_t)!t->bmp_shown[area];
+  if (c->pref_layer && t->bmp_shown[area] && (uint32_t)p->w * p->h < (uint32_t)box.w * box.h) {
+    t->bs.surf = t->names.jv[1]; /* DEV test: over the first surface, which stays */
+    t->bs.other = t->names.jv[0];
+    t->bs.flags = 1;
+    t->bs.show = (uint8_t)!t->layer_shown;
+    t->layer_shown = 1;
+  }
   t->bs.x = p->x;
   t->bs.y = p->y;
   t->bs.len = (uint32_t)r;
@@ -929,7 +965,7 @@ int draw_bitmap(struct most_ctx *c, struct most_term *t, uint8_t area, const str
   t->bs.active = 1;
   if (area == CHS_AREA_MAP && c->prof && (c->prof->quirks & CHS_QUIRK_FRAMES_EXCL)) guidance_frame_off(c, t);
   bar_off(c, t); /* one call when a C05 starts (none when hidden already); kept hidden while a bitmap is up */
-  if (c->pref_noclear && t->bmp_shown[area]) {
+  if ((c->pref_noclear || t->bs.flags) && t->bmp_shown[area]) {
     t->bs.calls = 0;  /* bmp_noclear: the C05 replaces the slot's picture by itself */
   } else {
     t->bs.calls = 1;
@@ -990,8 +1026,13 @@ void draw_bitmap_feed(struct most_ctx *c, struct most_term *t)
     if (term_call_ext(c, t, F_BITMAP, h, 10, s->buf + off, n, s->tx, flags)) return;
     s->next++;
     s->calls++;
+    if (t->bmp_out < 255) t->bmp_out++;
+    t->bmp_out_ms = most_now(c);
     if (last) {
-      if (s->show) {
+      if (s->show && s->flags) { /* DEV layer: shown next to the first surface, which is not hidden */
+        call_hb(c, t, F_SETVIS, s->surf, 1);
+        s->calls += 1;
+      } else if (s->show) {
         call_hb(c, t, F_SETVIS, t->names.frame3, 1);
         call_hb(c, t, F_SETVIS, s->surf, 1);
         switch_vis(c, t, s->other, s->surf);
@@ -1003,6 +1044,19 @@ void draw_bitmap_feed(struct most_ctx *c, struct most_term *t)
   }
 }
 
+/* The clear's calls. The unit keeps answering the pictures it was sent for ~2 s after the app stops (car, 2026-12-14: 6 in flight) and
+ * draws the last one over an early clear, so a clear waits until every sent picture has been answered (draw_step) and goes once more
+ * 0.7 s later. */
+static void bmp_clear_calls(struct most_ctx *c, struct most_term *t, uint8_t area)
+{
+  const struct chs_profile_bitmap *b = bmp_of(c, t, area);
+  uint16_t surf = surface_of(t, b);
+  call_h(c, t, F_REMOVEALL, surf);
+  call_hb(c, t, F_SETVIS, surf, 0);
+  if (!t->side_shown) call_hb(c, t, F_SETVIS, t->names.frame3, 0);
+  term_end_group(t);
+}
+
 void draw_bitmap_clear(struct most_ctx *c, struct most_term *t, uint8_t area)
 {
   const struct chs_profile_bitmap *b = bmp_of(c, t, area);
@@ -1012,8 +1066,20 @@ void draw_bitmap_clear(struct most_ctx *c, struct most_term *t, uint8_t area)
     t->bs.active = 0;
     term_drop_queue(t);
   }
+  if (bmp_unanswered(c, t)) { /* held: draw_step sends it once the unit has answered what it was sent */
+    t->bmp_clear_due = (uint8_t)(area + 1);
+    return;
+  }
+  t->bmp_clear_due = 0;
   call_h(c, t, F_REMOVEALL, surf);
   call_hb(c, t, F_SETVIS, surf, 0);
+  t->bmp_clear_again = (uint8_t)(area + 1);
+  t->bmp_clear_ms = most_now(c);
+  if (t->layer_shown) {
+    call_h(c, t, F_REMOVEALL, t->names.jv[1]);
+    call_hb(c, t, F_SETVIS, t->names.jv[1], 0);
+    t->layer_shown = 0;
+  }
   if (!t->side_shown) call_hb(c, t, F_SETVIS, t->names.frame3, 0);
   term_end_group(t);
   t->bmp_shown[area] = 0;
