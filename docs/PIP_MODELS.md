@@ -101,11 +101,19 @@ selection; content 1; letterbox fill opaque black (0xFF000000). The picture is *
 
 ## 5. SOME/IP-SD message the back end sends
 
-`FFFF 8100 | length | client 0000 | session | 01 01 02 00 | flags C0 000000 | entries 32 bytes: FindService B009
-(instance FFFF, major FF, TTL 3, minor FFFFFFFF) + SubscribeEventgroup B009/1 v1 TTL 3 eventgroup 0001 (one option)
-| options 12 bytes: IPv4 endpoint (length 9, type 04, ip, 00, proto 06, port)`. Golden bytes in `tests/pip/test_pip.c`
-(test_golden). Layout from the public SOME/IP-SD specification; accepted by the emulated cluster [EXP r1..r4, p1, p2].
-The SD port on the car is taken to be 30490 (the specification's; unconfirmed), at the cluster's 160.48.199.96.
+`FFFF 8100 | length 48 | client 0000 | session | 01 01 02 00 | flags C0 000000 | entries length 16 | one entry: SubscribeEventgroup
+B009 instance 1 major 1, TTL, eventgroup 0001, one option | options length 12 | IPv4 endpoint (length 9, type 04, ip, 00, proto 06,
+port)`: 56 bytes, the form NBT-AAD sends on a car-verified G30 (no FindService entry). TTL 30 s, renewed every 10 s; an
+unsubscribe (TTL 0) goes out when the connection is closed. The flags byte is 0xC0 (reboot) until the session counter
+wraps, then 0x40. Golden bytes in `tests/pip/test_pip.c` (test_golden). The SD port is the specification's 30490 at the
+cluster's 160.48.199.96 (NBT-AAD sends to the same). Until 0.5.15 the message carried a FindService entry as well and a TTL
+of 3 s renewed every 2 s; the emulated cluster accepted both forms.
+
+**Source address.** NBT-AAD sends everything from its own address 160.48.199.120 (alias on `vlan73`; the unit's own
+160.48.199.119 stays with BMW's navigation, which holds a subscription of its own from there): the SD datagrams, the B009
+connection and the B006 connection. `CHS_SOURCE_ADDR=160.48.199.120` makes every SOME/IP socket of the service
+(`ric_sock.c`) bind to it. The address has to exist on the interface; the installer adds it (nothing here adds it). Without
+the variable the sockets use the unit's own address as before. Unverified on a car: whether the cluster needs it.
 
 ## 6. Where the video comes from in the car (target output)
 
@@ -125,7 +133,7 @@ The SD port on the car is taken to be 30490 (the specification's; unconfirmed), 
   library of the mini-f54 environment and the car dump of 1703 are byte-identical; every function used is in its
   .dynsym). Call order as the unit's own programs make a window (dev-ethervideo and EarlyVideoApp's CDisplay pick a
   display from the context's list; display_test draws a window by CPU):
-  `screen_create_context(APPLICATION 0)` -> `DISPLAY_COUNT` (59), `DISPLAYS` (60) -> **the second list entry**, whose
+  `screen_create_context(WINDOW MANAGER 1)` -> `DISPLAY_COUNT` (59), `DISPLAYS` (60) -> **the second list entry**, whose
   `SIZE` (40) must be 800x480 (else nothing opens; `CHS_PIP_SCREEN_DISPLAY=<digit>` takes another entry) ->
   `screen_create_window` -> `DISPLAY` (11, pv), `VISIBLE` (51) = 0, `ID_STRING` (20) **"268444456"** (the display index
   in the high nibble, surface 9000 below), `FORMAT` (14) = **RGBA8888 (8)**, `USAGE` (48) = READ|WRITE (6),
@@ -178,10 +186,17 @@ All of them sit in `src/port/chs_port.h` (marked [F] where the unit shows the nu
 section headers (the Mac's objdump refuses these files: "invalid section index"); the PLT stubs were resolved to their
 R_ARM_JUMP_SLOT names. Not confirmed on a car - see section 10.
 
+**Screen context.** The context is opened with flag 1 (window manager), as NBT-AAD's car-verified output does: the car's
+display manager refuses VISIBLE and ZORDER writes from an application context (flag 0), and a window that cannot be made
+visible shows nothing. `CHS_PIP_SCREEN_CONTEXT=0` opens an application context again.
+
 ## 7. Conditions before the cluster shows the picture
 
 1. B009: subscribed, event 8001 received, **SinkSwitchCompleted(selection, 0)** sent for it [FW-High 0x340610].
-2. B006: a guidance session with our guidance on (description + ManeuverListState state 2, RIC_MODELS.md), the
+2. B006: a guidance session with a guidance view on (an app's guidance, or - since 0.5.15, with no app guiding - an empty
+   placeholder view the first picture asks for: a left turn in 0 m, no road (the emulated cluster draws nothing for a view without a distance model, run n1-n5); `ric_session_hold`, answered
+   CHS_E_BUSY until it is up. An app's guidance replaces it and it comes back when that ends; it goes when the picture stops)
+   with our guidance on (description + ManeuverListState state 2, RIC_MODELS.md), the
    resource 0x02000000 set (check, then the 800 x 480 resource), **the type-7 detailed maneuver naming it**
    (section 3). With the earlier form (a HighBranch element 0x03000000 named by the description) resource alone and
    resource + element did not show anything and the picture appeared within 2 s of the description [EXP r4 phases A-C];
@@ -212,6 +227,9 @@ reserved bytes.
 | c4 | c3 on the cluster (`HMIEMU_DEV_NAVI_BOTH=1`, display 0) | family measured from 620x313; OWNED cluster map area, 947 pictures; the pattern in the cluster map area with CarPlay's street and distance. The HUD (navigation in both by the developer switch) keeps street and distance with an empty picture box: the sink serves one display |
 | f1 | `tools/pip_send` with check, 800 x 480 resource, type-7 attach, 84-byte header with the context word; the description unnamed; HUD | all answers 00, 565 frames, none refused; **no picture** (arrow, "Main Street", "300 m" only) |
 | f2 | f1 with the description naming 0x07000000 (HUD, then `HMIEMU_DEV_NAVI_BOTH=1`) | HUD: **colour bars in the guidance box** under "Main Street"; cluster (`HMIEMU_DEV_NAVI_BOTH=1`, event selection 1, 620 x 313): **colour bars in the map area** under "Main Street", counter blocks at the bottom, 562 frames |
+| n1-n5 | picture with no app guidance (`pip_send -n`, cluster sink): placeholder with the distance left out (CCP 20000 m, then 100 m), with a blank road, then a left turn in 300 m with "Main Street", then the same in 0 m without a road | the first three: all answers 00, frames accepted, **no picture**; the last two: **colour bars in the map area** ("Main Street" and "300 m", or an empty street line and "0 m") |
+| n6 | `pip_send -n` (video alone, no guidance), the cluster sink: the final placeholder | **colour bars in the cluster map area**, "0 m" box |
+| n7 | the same with the HUD sink (`run g30-high` with the developer switch `HMIEMU_DEV_KPATCH=112a585:06`, which sets "navigation in the HUD" in the coding; without it the run's sink is the cluster) | **colour bars in the HUD guidance box**, "0 m" box |
 | c2 | c1 with the display sink unreachable (the family stays generic-someip, as clusterhud 0.3.0 had it without a pref) | the client is told the HUD is not fitted and claims the cluster only; the arrow still shows in the HUD (the cluster puts the navigation where it is coded) |
 
 ## 9. Proof pictures
