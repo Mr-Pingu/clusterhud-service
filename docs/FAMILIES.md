@@ -59,6 +59,7 @@ Reference documents for the detail behind these tables:
 | Pacing on type 0 | about 100 ms a call; 20 ms bursts overload it | car |
 | Bitmap surface | junction view 0x13 only | car |
 | Bitmap format | C05 format 0x83: 16-bit RLE, ARGB1555 | car |
+| Bitmap layer (0x83) | a second picture on surface 0x14 shows over 0x13, all its pixels opaque; used for the changed-rectangle delta only when switch `bmp_delta16` is set (off by default, not tried in a car) | car (layer), delta untested |
 | Bitmap nominal box | 250x116 at 0,0 (a 248x116 picture fills it) | car |
 | Bitmap origin range | x down to -158 | car |
 | Bitmap extended box | about 410x119 visible at x = -158, y = 0 | car |
@@ -131,6 +132,7 @@ Reference documents for the detail behind these tables:
 | Bitmap colours | cut to 4096 colours by default: 4 bits of each channel (`rgb_bits` 0x444), each level widened back to full scale; a 32-bit pixel costs twice the MINI's 16-bit one and fewer levels give longer runs. Ten Apple Maps pictures of the HUD's whole map area (482x211, day and night), encoded and decoded: 1,562 KB in all colours (7 of 10 over the 135,540-byte slot), 1,082 KB in 4096 (3 over), 972 KB in 2048 (4 4 3, 2 over), 917 KB in 1024 (3 4 3, 1 over), 747 KB in 512 (3 3 3). Unequal bits tint greys (3 4 3: grey roads pink, pale backgrounds yellow; 4 4 3: blue); every cut turns the palest day-map shades (beige, light grey edges) white. Night maps look alike at every cut. A colour count (2..255, `chs_bitmap.colours` or pref `bmp_colours`) median-cuts instead, as on the MINI units; pref `bmp_bits 8 8 8` sends every colour. Our choice, not a unit figure | ? |
 | Bitmap slots | 0x13 0x14 0x18 0x19 0x27 0x28 0x2C 0x2D | emu |
 | Bitmap origin (HUD) | junction-view origin at plane (196,62); x ≥ -196, y ≥ -62 | emu |
+| Bitmap nominal box (HUD) | 256x116 at 0,0, fixed: the surface's own ImageGetSize (Junction_View_12: 184x89) is not a limit; emulated 6WB draws any size up to 288x178 from (0,0), Top_Frame_12 is 256x116 | emu |
 | Bitmap extended box (HUD) | 482x211 at (-194,-49) | emu |
 | Segment bytes | 200 on the control channel, 2002 as type 1 over MOST High | emu, ref |
 | Segment on MOST High | 57344 bytes (56 KB) a C05 call with type 1: one MOST High block (the cluster grants 65 frames of 1006). The 2002 above was an emulator limit (HMIEmu MOST High stand-in, fixed 2026-12-11: 57.6 KB drew in one call). Car unmeasured | emu |

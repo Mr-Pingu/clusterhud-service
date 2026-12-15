@@ -1414,6 +1414,168 @@ static void t_bitmap(void)
   close_be();
 }
 
+
+#ifdef MOST_REAL_RENDER
+/* bmp_delta: 0x81 pictures of the SIDE area on the 6WB as a layer of the changed pixels (surface 0x2d, 0x2c is the base) */
+static unsigned c05_data_bytes(void);
+static void delta_scene(uint32_t *px, unsigned w, unsigned h)
+{
+  unsigned x, y;
+  for (y = 0; y < h; y++)
+    for (x = 0; x < w; x++) px[y * w + x] = 0xff000000u | (uint32_t)((x * 3) & 255) << 16 | (uint32_t)((y * 5) & 255) << 8 | 0x40u;
+}
+
+static uint8_t g_delta_area = CHS_AREA_SIDE;
+static int g_delta_disp = CHS_DISPLAY_HUD;
+static int delta_send(const uint32_t *px, unsigned w, unsigned h)
+{
+  struct chs_picture p;
+  struct chs_limit lim;
+  int r;
+  memset(&p, 0, sizeof p);
+  p.argb = px;
+  p.x = 0;
+  p.y = 0;
+  p.w = (uint16_t)w;
+  p.h = (uint16_t)h;
+  p.flags = CHS_BMP_EXTENDED;
+  clear_log();
+  r = B->show_bitmap(C, (uint8_t)g_delta_disp, g_delta_area, &p, &lim);
+  run(4000);
+  return r;
+}
+
+static void t_bmp_delta(void)
+{
+  static uint32_t a[248 * 116], b[248 * 116];
+  unsigned x, y;
+  /* forced on: a "0" switch is not taken, the layer is sent all the same */
+  wipe();
+  set_pref("family", "bmw-6wb");
+  set_pref("bmp_delta", "0");
+  cluster(0x0101, 0x0102);
+  CHECK(open_be() == 0);
+  run(500);
+  delta_scene(a, 248, 116);
+  CHECK(delta_send(a, 248, 116) == CHS_OK);
+  CHECK(count("t1 c05:002c") >= 1 && count("t1 c05:002d") == 0);
+  memcpy(b, a, sizeof a);
+  b[100] ^= 0x00ff0000u;
+  CHECK(delta_send(b, 248, 116) == CHS_OK);
+  CHECK(count("t1 c05:002d") >= 1);
+  close_be();
+
+  wipe();
+  set_pref("family", "bmw-6wb"); /* on by default: layers up to 4 * 1006 bytes */
+  cluster(0x0101, 0x0102);
+  CHECK(open_be() == 0);
+  run(500);
+  delta_scene(a, 248, 116);
+  CHECK(delta_send(a, 248, 116) == CHS_OK); /* the base: whole, first surface */
+  CHECK(count("t1 c05:002c") >= 1 && count("t1 c05:002d") == 0);
+  memcpy(b, a, sizeof a);
+  for (y = 50; y < 60; y++)
+    for (x = 160; x < 180; x++) b[y * 248 + x] = 0xffffffffu; /* 20 x 10 pixels changed */
+  CHECK(delta_send(b, 248, 116) == CHS_OK);
+  CHECK(count("t1 c05:002c") == 0 && count("t1 c05:002d00a00032") == 1); /* a layer at (160, 50), the box round the change */
+  CHECK(count("204:002d01") == 1);                                    /* shown once */
+  CHECK(c05_data_bytes() < 200);                                       /* a few bytes, not the 7 kB of a picture */
+  CHECK(delta_send(b, 248, 116) == CHS_OK); /* the same again: the layer is replaced, not shown twice */
+  CHECK(count("t1 c05:002d00a00032") == 1 && count("204:002d01") == 0);
+  CHECK(delta_send(a, 248, 116) == CHS_OK); /* back to the base: the empty picture takes the layer away */
+  CHECK(count("t1 c05:002d") == 1 && count("t1 c05:002c") == 0 && c05_data_bytes() < 40);
+  /* a change that takes a drawn pixel away is a layer too: that pixel goes as opaque black (no light on a HUD) */
+  memcpy(b, a, sizeof a);
+  b[3 * 248 + 3] = 0;
+  CHECK(delta_send(b, 248, 116) == CHS_OK);
+  CHECK(count("t1 c05:002c") == 0 && count("t1 c05:002d00030003") == 1);
+  /* a layer is up, then a picture whose layer would be over 4 * 1006 bytes: whole again, and the layer goes after it */
+  CHECK(delta_send(a, 248, 116) == CHS_OK);
+  memcpy(b, a, sizeof a);
+  for (y = 60; y < 70; y++)
+    for (x = 100; x < 120; x++) b[y * 248 + x] = 0xff00ff00u;
+  CHECK(delta_send(b, 248, 116) == CHS_OK);
+  CHECK(count("t1 c05:002d") == 1 && count("t1 c05:002c") == 0); /* a layer is up */
+  for (y = 0; y < 116; y++)
+    for (x = 0; x < 248; x++) b[y * 248 + x] = 0xff000000u | (uint32_t)((x * 7 + y * 3) & 255) << 16 | (uint32_t)((x * y) & 255) << 8 | (uint32_t)(y & 255);
+  CHECK(delta_send(b, 248, 116) == CHS_OK);
+  CHECK(count("t1 c05:002c") >= 1 && count("t1 c05:002d") == 1); /* the new base, then the empty layer picture */
+  close_be();
+
+  /* the map (video) is in by default, "4024 0" leaves it out */
+  for (g_delta_area = CHS_AREA_MAP; g_delta_area <= CHS_AREA_MAP; g_delta_area++) {
+    unsigned k;
+    for (k = 0; k < 2; k++) {
+      wipe();
+      set_pref("family", "bmw-6wb");
+      if (!k) set_pref("bmp_delta", "4024 0");
+      cluster(0x0101, 0x0102);
+      CHECK(open_be() == 0);
+      run(500);
+      delta_scene(a, 248, 116);
+      CHECK(delta_send(a, 248, 116) == CHS_OK);
+      memcpy(b, a, sizeof a);
+      for (y = 50; y < 60; y++)
+        for (x = 160; x < 180; x++) b[y * 248 + x] = 0xffffffffu;
+      CHECK(delta_send(b, 248, 116) == CHS_OK);
+      CHECK(k ? (count("t1 c05:002d") == 1 && count("t1 c05:002c") == 0) : (count("t1 c05:002c") >= 1 && count("t1 c05:002d") == 0));
+      close_be();
+    }
+  }
+  g_delta_area = CHS_AREA_SIDE;
+}
+#endif
+
+#ifdef MOST_REAL_RENDER
+/* bmp_delta16: 0x83 pictures of the MINI F5x HUD as a layer (surface 0x14 over 0x13); off unless the switch is set */
+static void t_bmp_delta16(void)
+{
+  static uint32_t a[248 * 116], b[248 * 116];
+  unsigned x, y, k;
+  for (k = 0; k < 3; k++) {
+    wipe();
+    set_pref("family", k == 2 ? "mini-digital" : "mini-f5x-hud");
+    if (k) set_pref("bmp_delta16", "4024");
+    cluster(0x0101, 0x0102);
+    fake_size(F, 0x13, k == 2 ? 356 : 250, k == 2 ? 144 : 116);
+    g_delta_disp = k == 2 ? CHS_DISPLAY_CLUSTER : CHS_DISPLAY_HUD;
+    g_delta_area = k == 2 ? CHS_AREA_MAP : CHS_AREA_SIDE;
+    CHECK(open_be() == 0);
+    run(500);
+    delta_scene(a, 248, 116);
+    CHECK(delta_send(a, 248, 116) == CHS_OK); /* the first picture: a base, whole */
+    CHECK(count("c05:0013") >= 1 && count("c05:0014") == 0);
+    memcpy(b, a, sizeof a);
+    for (y = 50; y < 60; y++)
+      for (x = 161; x < 180; x++) b[y * 248 + x] = 0xffffffffu;
+    CHECK(delta_send(b, 248, 116) == CHS_OK);
+    if (k != 1) { /* off by default, and on the MINI digital cluster whatever the switch says */
+      CHECK(count("c05:0014") == 0 && count("c05:0013") >= 1);
+      close_be();
+      continue;
+    }
+    CHECK(count("c05:0013") == 0 && count("c05:001400a0") == 1); /* a layer at (160, 50): the box widened to groups of 4 columns */
+    CHECK(count("204:001401") == 1);                                  /* shown once */
+    CHECK(c05_data_bytes() < 300);                                    /* not the whole picture */
+    CHECK(delta_send(b, 248, 116) == CHS_OK);
+    CHECK(count("c05:001400a0") == 1 && count("204:001401") == 0); /* replaced, not shown twice */
+    CHECK(delta_send(a, 248, 116) == CHS_OK);                          /* back to the base: a picture of the base's own pixels takes the layer away */
+    CHECK(count("c05:0014") == 1 && count("c05:0013") == 0 && c05_data_bytes() < 80);
+    memcpy(b, a, sizeof a);
+    b[3 * 248 + 3] = 0; /* a pixel taken away: still a layer (it goes black) */
+    CHECK(delta_send(b, 248, 116) == CHS_OK);
+    CHECK(count("c05:0013") == 0 && count("c05:0014") == 1);
+    for (y = 0; y < 116; y++)
+      for (x = 0; x < 248; x++) b[y * 248 + x] = 0xff000000u | (uint32_t)((x * 7 + y * 3) & 255) << 16 | (uint32_t)((x * y) & 255) << 8 | (uint32_t)(y & 255);
+    CHECK(delta_send(b, 248, 116) == CHS_OK); /* a big change: a new base, then the layer goes */
+    CHECK(count("c05:0013") >= 1 && count("c05:0014") == 1);
+    close_be();
+  }
+  g_delta_disp = CHS_DISPLAY_HUD;
+  g_delta_area = CHS_AREA_SIDE;
+}
+#endif
+
 /* tones to the unit's colours, an explicit palette index, the app's own blink (two drawings), day / night */
 /* bmp_seg_max (emulators whose MOST bridge drops long messages): every C05 segment held to it, the picture split into more calls */
 static unsigned c05_longest(unsigned *calls)
@@ -2545,6 +2707,10 @@ int main(void)
   T(t_null_parity);
   T(t_outline);
   T(t_pr37);
+#ifdef MOST_REAL_RENDER /* the stand-in has no pixels to compare */
+  T(t_bmp_delta);
+  T(t_bmp_delta16);
+#endif
   printf("%d checks, %d failed\n", g_checks, g_fail);
   return g_fail ? 1 : 0;
 }

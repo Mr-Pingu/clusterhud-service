@@ -114,6 +114,9 @@ const struct chs_profile chs_profile_bmw_6wb = {
             .rgb_bits = 0x444,                 /* 4096 colours (4 bits a channel): 32-bit pixels cost twice the MINI's 16-bit ones
                                                 * and fewer levels give longer runs. Equal bits keep greys grey: 3 4 3 and 4 4 3
                                                 * tinted the light maps' grey roads pink / blue. bmp_bits 8 8 8: every colour */
+            .nominal = { 0, 0, 256, 116 },     /* Bitmap box: 256 x 116 at 0,0 (HMIEmu 2026-12-14: the 6WB draws any size up to 288 x 178 from (0,0)
+                                                * and reports 184 x 89 for Junction_View_12, which is not a limit; Top_Frame_12 is 256 x 116) */
+            .nominal_fixed = 1,                /* not replaced by the measured size */
             .x_min = -196,                     /* Bitmap origin (HUD): x >= -196 */
             .y_min = -62,                      /* ... y >= -62 (junction-view origin at plane 196,62) */
             .extended = { -194, -49, 482, 211 }, /* Bitmap extended box 482x211 at (-194,-49) */

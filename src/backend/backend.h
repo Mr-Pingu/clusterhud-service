@@ -29,7 +29,9 @@ struct chs_profile_bitmap {
   uint32_t max_segment_ctrl_bytes; /* per call when bitmaps fall back to the control channel, 0 = same */
   uint32_t max_segment_high_bytes; /* per C05 call on MOST High (types 1..3), 0 = 2002, at most MOST_SEG_HIGH_MAX (57344) */
   uint16_t video_w, video_h;
-  uint8_t  video, video_codecs, video_decode, reserved3;
+  uint8_t  video, video_codecs, video_decode;
+  uint8_t  layer16;            /* 1: a 0x83 picture may go as a layer of the changed pixels on the second picture surface (the F54 HUD draws it over the first, opaque); switch bmp_delta16 */
+  uint8_t  nominal_fixed;      /* 1: the nominal box is the profile's, never replaced by what ImageGetSize answers (6WB SIDE: 256 x 116) */
 };
 
 struct chs_profile_area {

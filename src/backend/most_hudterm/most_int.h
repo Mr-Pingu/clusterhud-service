@@ -160,6 +160,7 @@ struct most_inflight {
 
 struct most_bmpstream {
   uint8_t active, area, fmt, segs, next, tx, show, flags; /* tx: MOST_TX_TERM or 1 */
+  uint8_t tail;                                              /* bmp_delta: after the last segment, an empty picture on the second surface (the layer goes) */
   uint16_t surf, other;
   int16_t x, y;
   uint32_t len, seg, start_ms, calls;
@@ -250,6 +251,11 @@ struct most_term {
   uint16_t bmp_w, bmp_h;            /* measured nominal (C04 on the surface) */
   uint8_t bmp_meas, bmp_err;        /* 0 not asked, 1 asked, 2 answered, 3 refused */
   uint16_t bmp_calls, bmp_ms;       /* the last picture sent */
+  /* bmp_delta: the base picture the next ones are sent as a layer over (0x81 pictures of the SIDE area) */
+  uint8_t dl_ok, dl_area;           /* a base is on the first surface / its area */
+  int16_t dl_x, dl_y;
+  uint16_t dl_w, dl_h;
+  uint32_t dl_len;                  /* the base's size as sent */
 };
 
 /* ---- the back end's context ------------------------------------------------------------------------------------------- */
@@ -294,6 +300,15 @@ struct most_ctx {
   uint16_t pref_bits;               /* switch bmp_bits: 0xRGB bits kept a channel of 0x81 pictures, 0x888 none; 0 = the profile's */
   uint8_t pref_col;                 /* switch bmp_colours: colours of a bitmap after the cut (2..255), 1 no cut, a tester's override; 0 = the profile's (0 = none) */
   uint32_t trace_left;              /* switch most_trace N: the next N calls and answers of the HUD terminal go to the log (a test) */
+  uint32_t pref_delta;              /* bmp_delta: 0x81 pictures go as a layer of the changed pixels over the last whole one while the layer is at most this many bytes (default 4 * 1006, 0 = off) */
+  uint8_t delta_map;                /* bmp_delta "<bytes> 0": the MAP area (video) left out; default 1 = included */
+  uint32_t *dl_base;                /* the base, a tight ARGB copy (allocated with the first one) */
+  uint32_t pref_delta16;            /* bmp_delta16: the same for 0x83 pictures of profiles with layer16 (default 0 = off until a car test) */
+  uint8_t *dl_lay;                  /* the layer's pixels (0x83) */
+  uint8_t empty16[96];              /* the base's top-left 4 x 4 pixels as a 0x83 picture: takes a 0x83 layer away without changing a pixel */
+  uint16_t empty16_n;
+  uint8_t empty32[48];              /* an empty 4 x 4 0x81 picture: takes a layer away */
+  uint16_t empty_n;
   uint8_t pref_layer;               /* dev switch bmp_layer 1 (a test: can two picture surfaces be shown over each other?): a picture smaller than the box goes to the second surface */
   uint8_t pref_noclear;             /* switch bmp_noclear 1: no RemoveAll before a C05 once the slot has shown one (C05 replaces it) */
   uint8_t pref_b2b;                 /* a bitmap's RemoveAll not waited for, its C05 right after (default; switch bmp_b2b 0 = off) */

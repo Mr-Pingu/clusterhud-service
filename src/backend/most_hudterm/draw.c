@@ -652,6 +652,7 @@ void draw_forget(struct most_ctx *c, struct most_term *t)
   t->last_text[0][1] = t->last_text[1][1] = t->last_text[2][1] = 0;
   for (a = 0; a < CHS_AREAS; a++) t->bmp_shown[a] = 0;
   t->layer_shown = 0;
+  t->dl_ok = 0;
   t->bs.active = 0;
   term_drop_queue(t);
 }
@@ -890,6 +891,64 @@ static int bmp_unanswered(struct most_ctx *c, struct most_term *t)
   }
   return 1;
 }
+/* bmp_delta: a 0x81 picture of the SIDE area as a layer over the last whole one. The first picture, one of another place or size, one
+ * whose changes would take drawn pixels away, and one whose layer would be over `pref_delta` bytes or not smaller than the whole one, go whole and are the
+ * new base (the layer from before is taken away after it). Otherwise only the pixels that differ go, opaque, on the second surface in the
+ * box round them: a picture on a surface replaces what was on it, so the next layer replaces this one. HMIEmu 6WB 2026-12-14: a layer of
+ * alpha 0 and opaque pixels shows over the first surface, an empty one takes it away, the first surface is not redrawn. Returns the
+ * coded size, 0 for "send it whole". */
+static int delta_layer(struct most_ctx *c, struct most_term *t, const struct chs_profile_bitmap *b, const struct chs_picture *p, uint8_t area,
+                       uint8_t *out, uint32_t max, struct chs_picture *dp)
+{
+  struct chs_delta d;
+  uint16_t bits = most_bmp_bits(c, b);
+  uint32_t n, r;
+  if (!c->dl_base || !t->dl_ok || t->dl_area != area || !t->bmp_shown[area] || !t->names.jv[1]) return 0;
+  if (p->x != t->dl_x || p->y != t->dl_y || p->w != t->dl_w || p->h != t->dl_h) return 0;
+  n = chs_c05_delta32(p, c->dl_base, bits, &d, (uint32_t *)c->scratch);
+  if (d.bad) return 0;
+  *dp = *p;
+  if (!n) { /* nothing differs: the layer goes */
+    memcpy(out, c->empty32, c->empty_n);
+    return c->empty_n;
+  }
+  dp->x = (int16_t)(p->x + d.x);
+  dp->y = (int16_t)(p->y + d.y);
+  dp->w = d.w;
+  dp->h = d.h;
+  dp->stride = (uint32_t)d.w * 4u;
+  dp->argb = (const uint32_t *)c->scratch;
+  dp->colours = 0;
+  r = (uint32_t)chs_c05_rle32x(dp, 0, bits, out, max, 0);
+  if ((int)r <= 0) return 0;
+  if ((uint32_t)r > c->pref_delta || (uint32_t)r >= t->dl_len) return 0;
+  return (int)r;
+}
+
+/* bmp_delta16: the same for a 0x83 picture. The pixels as the unit takes them (colour cut done over the whole new picture) are in c->scratch;
+ * they are compared with the base's. The layer is the box round the differing pixels, in whole groups of 4 columns, every pixel opaque
+ * (what a layer cannot take away goes black, as the unit draws a pixel with the top bit clear anyway). Returns the coded size, 0 = whole. */
+static int delta_layer16(struct most_ctx *c, struct most_term *t, const struct chs_picture *p, uint8_t area, uint8_t *out, uint32_t max, struct chs_picture *dp)
+{
+  struct chs_delta d;
+  uint32_t n, r;
+  if (!c->dl_base || !c->dl_lay || !t->dl_ok || t->dl_area != area || !t->bmp_shown[area] || !t->names.jv[1] || !c->empty16_n) return 0;
+  if (p->x != t->dl_x || p->y != t->dl_y || p->w != t->dl_w || p->h != t->dl_h) return 0;
+  n = chs_c05_delta16(c->scratch, (const uint8_t *)c->dl_base, p->w, p->h, &d, c->dl_lay);
+  *dp = *p;
+  if (!n) {
+    memcpy(out, c->empty16, c->empty16_n);
+    return c->empty16_n;
+  }
+  dp->x = (int16_t)(p->x + d.x);
+  dp->y = (int16_t)(p->y + d.y);
+  dp->w = d.w;
+  dp->h = d.h;
+  r = (uint32_t)chs_c05_rle16px(c->dl_lay, d.w, d.h, out, max);
+  if ((int)r <= 0 || r > c->pref_delta16 || r >= t->dl_len) return 0;
+  return (int)r;
+}
+
 int draw_bitmap(struct most_ctx *c, struct most_term *t, uint8_t area, const struct chs_picture *p, struct chs_limit *lim)
 {
   const struct chs_profile_bitmap *b = bmp_of(c, t, area);
@@ -901,6 +960,8 @@ int draw_bitmap(struct most_ctx *c, struct most_term *t, uint8_t area, const str
   int r;
   uint8_t tx, fmt;
   uint8_t d[3];
+  int layer = 0, d16;
+  struct chs_picture dp;
   if (!b || !b->supported) return CHS_E_UNSUPPORTED;
   if (t->bs.active) return CHS_E_BUSY;
   if (bmp_unanswered(c, t)) return CHS_E_BUSY;
@@ -933,9 +994,25 @@ int draw_bitmap(struct most_ctx *c, struct most_term *t, uint8_t area, const str
   if (need > c->scratch_n) return limit(lim, CHS_LIM_BYTES, (int32_t)c->scratch_n, (int32_t)need);
   out = c->comp + (t->slot ? c->comp_n : 0);
   max = b->max_picture_bytes && b->max_picture_bytes < c->comp_n ? b->max_picture_bytes : c->comp_n;
-  r = fmt == 0x81 ? chs_c05_rle32x(p, most_bmp_colours(c, b, p), most_bmp_bits(c, b), out, max, c->scratch)
-                            : chs_c05_rle16x(p, most_bmp_colours(c, b, p),
-                                                                    (uint8_t)((c->prof->quirks & CHS_QUIRK_C05_BGR) != 0), out, max, c->scratch);
+  if (c->pref_delta && fmt == 0x81 && (area == CHS_AREA_SIDE || (area == CHS_AREA_MAP && c->delta_map)) && !c->pref_layer && most_bmp_colours(c, b, p) < 2 && c->scratch &&
+      need <= c->scratch_n)
+    layer = delta_layer(c, t, b, p, area, out, max, &dp);
+  d16 = c->pref_delta16 && fmt == 0x83 && b->layer16 && !c->pref_layer && c->scratch && t->names.jv[1] && p->w >= 4 && p->h >= 4;
+  if (d16) {
+    chs_c05_px16(p, most_bmp_colours(c, b, p), (uint8_t)((c->prof->quirks & CHS_QUIRK_C05_BGR) != 0), c->scratch);
+    if (!c->dl_lay) c->dl_lay = (uint8_t *)malloc(c->scratch_n);
+    layer = delta_layer16(c, t, p, area, out, max, &dp);
+  }
+  if (layer) {
+    r = layer;
+    most_log(c, 2, "most: 82/%02x junction view as a layer: %d bytes (the base %u), box %ux%u", t->inst, r, (unsigned)t->dl_len, (unsigned)dp.w, (unsigned)dp.h);
+  } else if (d16) {
+    r = chs_c05_rle16px(c->scratch, p->w, p->h, out, max);
+  } else {
+    r = fmt == 0x81 ? chs_c05_rle32x(p, most_bmp_colours(c, b, p), most_bmp_bits(c, b), out, max, c->scratch)
+                    : chs_c05_rle16x(p, most_bmp_colours(c, b, p),
+                                     (uint8_t)((c->prof->quirks & CHS_QUIRK_C05_BGR) != 0), out, max, c->scratch);
+  }
   if (r < 0) return limit(lim, CHS_LIM_BYTES, (int32_t)max, -r);
   if (r == 0) return CHS_E_ARG;
   seg = bmp_seg_bytes(c, t, b, &tx);
@@ -956,8 +1033,56 @@ int draw_bitmap(struct most_ctx *c, struct most_term *t, uint8_t area, const str
     t->bs.show = (uint8_t)!t->layer_shown;
     t->layer_shown = 1;
   }
-  t->bs.x = p->x;
-  t->bs.y = p->y;
+  if (layer) { /* bmp_delta: over the first surface, which stays */
+    t->bs.surf = t->names.jv[1];
+    t->bs.other = t->names.jv[0];
+    t->bs.flags = 1;
+    t->bs.show = (uint8_t)!t->layer_shown;
+    t->layer_shown = 1;
+  } else if (c->pref_delta && fmt == 0x81 && (area == CHS_AREA_SIDE || (area == CHS_AREA_MAP && c->delta_map)) && !c->pref_layer && c->scratch && need <= c->scratch_n &&
+             most_bmp_colours(c, b, p) < 2) {
+    /* a whole picture: the new base; the layer, if one is up, is taken away after it */
+    uint32_t i, j, W = p->w, stride = p->stride ? p->stride : W * 4u;
+    if (!c->dl_base) c->dl_base = (uint32_t *)malloc(c->scratch_n);
+    if (c->dl_base) {
+      for (j = 0; j < p->h; j++)
+        for (i = 0; i < W; i++) c->dl_base[j * W + i] = *(const uint32_t *)((const uint8_t *)p->argb + j * stride + i * 4u);
+      t->dl_ok = 1;
+      t->dl_area = area;
+      t->dl_x = p->x;
+      t->dl_y = p->y;
+      t->dl_w = p->w;
+      t->dl_h = p->h;
+      t->dl_len = (uint32_t)r;
+      t->bs.tail = t->layer_shown;
+    } else
+      t->dl_ok = 0;
+  } else if (d16) {
+    /* a whole 0x83 picture: the new base (its pixels as coded), and its top-left corner as the picture that takes a layer away */
+    if (!c->dl_base) c->dl_base = (uint32_t *)malloc(c->scratch_n);
+    t->dl_ok = 0;
+    if (c->dl_base && c->dl_lay) {
+      uint8_t q[32];
+      uint32_t i, j, W = p->w;
+      memcpy(c->dl_base, c->scratch, (size_t)W * p->h * 2u);
+      for (j = 0; j < 4; j++)
+        for (i = 0; i < 8; i++) q[j * 8 + i] = c->scratch[j * W * 2u + i];
+      i = (uint32_t)chs_c05_rle16px(q, 4, 4, c->empty16, sizeof c->empty16);
+      if ((int)i > 0) {
+        c->empty16_n = (uint16_t)i;
+        t->dl_ok = 1;
+        t->dl_area = area;
+        t->dl_x = p->x;
+        t->dl_y = p->y;
+        t->dl_w = p->w;
+        t->dl_h = p->h;
+        t->dl_len = (uint32_t)r;
+        t->bs.tail = t->layer_shown;
+      }
+    }
+  }
+  t->bs.x = layer ? dp.x : p->x;
+  t->bs.y = layer ? dp.y : p->y;
   t->bs.len = (uint32_t)r;
   t->bs.seg = seg;
   t->bs.buf = out;
@@ -995,6 +1120,7 @@ void draw_bitmap_again(struct most_ctx *c, struct most_term *t, uint8_t area)
   t->bs.tx = tx;
   t->bs.area = area;
   t->bs.next = 0;
+  t->bs.tail = 0;
   t->bs.show = 1;
   t->bs.calls = 1;
   t->bs.start_ms = most_now(c);
@@ -1011,19 +1137,31 @@ void draw_bitmap_again(struct most_ctx *c, struct most_term *t, uint8_t area)
 void draw_bitmap_feed(struct most_ctx *c, struct most_term *t)
 {
   struct most_bmpstream *s = &t->bs;
-  while (s->active == 1 && t->qn < 8 && s->next < s->segs) {
+  while (s->active == 1 && t->qn < 8 && s->next < s->segs + (s->tail ? 1 : 0)) {
     uint8_t h[10];
     uint32_t off = (uint32_t)s->next * s->seg, n = s->len - off < s->seg ? s->len - off : s->seg;
-    int last = s->next + 1 == s->segs;
+    int last = s->next + 1 == s->segs + (s->tail ? 1 : 0);
     uint8_t flags = (uint8_t)(CALL_BMP | (s->tx != MOST_TX_TERM ? CALL_SINGLE : 0));
-    be16(h, s->surf);
-    be16(h + 2, (uint16_t)s->x);
-    be16(h + 4, (uint16_t)s->y);
-    h[6] = s->fmt;
-    h[7] = (uint8_t)(s->next + 1);
-    h[8] = s->segs;
-    h[9] = 0;
-    if (term_call_ext(c, t, F_BITMAP, h, 10, s->buf + off, n, s->tx, flags)) return;
+    if (s->next >= s->segs) { /* bmp_delta: the empty picture that takes the layer away after a new base */
+      be16(h, t->names.jv[1]);
+      be16(h + 2, (uint16_t)s->x);
+      be16(h + 4, (uint16_t)s->y);
+      h[6] = s->fmt;
+      h[7] = 1;
+      h[8] = 1;
+      h[9] = 0;
+      if (term_call_ext(c, t, F_BITMAP, h, 10, s->fmt == 0x83 ? c->empty16 : c->empty32, s->fmt == 0x83 ? c->empty16_n : c->empty_n, s->tx, flags)) return;
+      t->layer_shown = 0;
+    } else {
+      be16(h, s->surf);
+      be16(h + 2, (uint16_t)s->x);
+      be16(h + 4, (uint16_t)s->y);
+      h[6] = s->fmt;
+      h[7] = (uint8_t)(s->next + 1);
+      h[8] = s->segs;
+      h[9] = 0;
+      if (term_call_ext(c, t, F_BITMAP, h, 10, s->buf + off, n, s->tx, flags)) return;
+    }
     s->next++;
     s->calls++;
     if (t->bmp_out < 255) t->bmp_out++;
@@ -1083,6 +1221,7 @@ void draw_bitmap_clear(struct most_ctx *c, struct most_term *t, uint8_t area)
   if (!t->side_shown) call_hb(c, t, F_SETVIS, t->names.frame3, 0);
   term_end_group(t);
   t->bmp_shown[area] = 0;
+  t->dl_ok = 0;
   if (area == CHS_AREA_MAP && c->prof && (c->prof->quirks & CHS_QUIRK_FRAMES_EXCL) && t->have_d) t->redraw_due = 1; /* the arrow back */
   else if (t->have_d && t->shown && !bmp_up(t)) t->draw_due = 1; /* the bar back, if the drawing has one */
 }

@@ -327,6 +327,32 @@ static void read_prefs(struct most_ctx *c)
     c->trace_left = n;
     if (n) most_log(c, 1, "most: DEV: the next %u HUD terminal calls and answers are logged (switch most_trace)", (unsigned)n);
   }
+  /* 0x81 pictures as a layer of the changed pixels over the last whole one: always on (a switch value 0 is not taken), a layer is sent while it is at most 4 * 1006
+   * bytes (four MOST High frames) and smaller than the whole picture; switch bmp_delta "<bytes> [map 0|1]": a number = the limit in
+   * bytes, the second number 0 leaves the map (video) out */
+  c->pref_delta = 4u * 1006u;
+  c->delta_map = 1;
+  {
+    int n = most_pref_num(c, "bmp_delta", v, 2);
+    /* forced on: a 0 (off) is not taken; the number is only the size limit */
+    if (n >= 1 && v[0]) c->pref_delta = v[0] > 60000u ? 60000u : v[0];
+    if (n == 2) c->delta_map = v[1] != 0;
+  }
+  if (c->pref_delta) {
+    static const uint32_t zero[16];
+    struct chs_picture zp = { 0, 0, 4, 4, 16, zero, 0, 0, 0 };
+    int n = chs_c05_rle32x(&zp, 0, 0, c->empty32, sizeof c->empty32, 0);
+    if (n > 0)
+      c->empty_n = (uint16_t)n;
+    else
+      c->pref_delta = 0;
+  }
+  if (c->pref_delta)
+    most_log(c, 1, "most: 0x81 pictures of the junction view%s as a layer of what changed over the last whole one while it is at most %u bytes (switch bmp_delta)", c->delta_map ? " and of the map" : "", (unsigned)c->pref_delta);
+  /* 0x83 pictures of the MINI F54 HUD as a layer: off by default (not seen in a car); switch bmp_delta16 "<bytes>" (same format as bmp_delta, "1" = the default size 4 * 1006) */
+  c->pref_delta16 = 0;
+  if (most_pref_num(c, "bmp_delta16", v, 1) == 1 && v[0]) c->pref_delta16 = v[0] == 1 ? 4u * 1006u : v[0] > 60000u ? 60000u : v[0];
+  if (c->pref_delta16) most_log(c, 1, "most: 0x83 pictures as a layer of what changed over the last whole one while it is at most %u bytes (switch bmp_delta16)", (unsigned)c->pref_delta16);
   c->pref_layer = (uint8_t)(most_pref_word(c, "bmp_layer", w, sizeof w) == 0 && w[0] == '1' && !w[1]);
   if (c->pref_layer) most_log(c, 1, "most: DEV: a picture smaller than the box goes to the second surface, shown over the first (switch bmp_layer)");
   c->pref_noclear = (uint8_t)(most_pref_word(c, "bmp_noclear", w, sizeof w) == 0 && w[0] == '1' && !w[1]);
@@ -428,6 +454,10 @@ static void most_close(void *ctx)
   }
   most_state_unlink(c, "most_marker");
   c->link->close(c->link);
+  free(c->dl_base);
+  c->dl_base = 0;
+  free(c->dl_lay);
+  c->dl_lay = 0;
   free(c->comp);
   free(c->scratch);
   c->comp = c->scratch = 0;
@@ -621,7 +651,7 @@ static void fill_probe(struct most_ctx *c, struct most_term *t, const struct chs
   seg = bmp_seg_bytes(c, t, b, &tx);
   out->most_tx = tx == MOST_TX_TERM ? term_tx(c, t) : tx;
   out->max_segment_bytes = seg;
-  if (t->bmp_meas == 2) {
+  if (t->bmp_meas == 2 && !b->nominal_fixed) {
     out->nominal.x = 0;
     out->nominal.y = 0;
     out->nominal.w = t->bmp_w;
@@ -659,7 +689,7 @@ static int most_bitmap_probe(void *ctx, uint8_t d, uint8_t a, struct chs_bitmap_
   }
   b = &c->prof->display[d].area[a].bmp;
   fill_probe(c, t, b, out);
-  if (!b->supported || t->bmp_meas >= 2) return 1;
+  if (!b->supported || t->bmp_meas >= 2 || b->nominal_fixed) return 1;
   if (t->bmp_meas == 1) return 0;
   if (!available(c, t)) return 1;
   /* ImageGetSize on the surface, both forms (the F54 answers [h], the 6WB [h][01]) */
