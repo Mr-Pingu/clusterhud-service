@@ -22,10 +22,11 @@ Reference documents for the detail behind these tables:
 |---|---|---|
 | FBlock | 0x82 HUDTerminal, instance 0x00 and (some cars) 0x02 | car |
 | Default transmission type | 4 (batch function 0x300 over MOST High) | emu, ref |
-| Fallback | MOST High (one message a call, sent as type 2) on probation, then type 0 (control channel, wait for the answer before the next call) | car |
+| Fallback | MOST High (one message a call, sent as type 2) on probation, then type 0 (control channel, wait for the answer before the next call) for every call but pictures | car |
+| Pictures (C05) | never as type 0, the control channel, whatever the other calls go with (`most_tx 0`, a fallback, a kept type 0): type 2 in MOST High segments, or a record of a type 4 batch where the family takes C05 in a batch. On a terminal on type 0 the first picture on type 2 is on probation (3 s); refused or unanswered, or type 2 failed in the fallback, no picture goes on that terminal until the service starts again (probe unsupported, bitmap kind not available, `CHS_E_UNSUPPORTED`) | choice |
 | Types 2 and 3 | the head unit's DSI library counts 1, 2 and 3 as MOST High ("async": `DSYSMOSTTypes::isAsyncMsg`) and 0 and 4 as control (`isCtrlMsg`); its own `setUseAsynchChannel(true)` sets 1. In `most` (006) 1, 2 and 3 take one and the same path: a queue per MHP connection keyed on destination, FBlock, instance, function and OpType, the type passed on unchanged to the MOST chip (J5); above 4 is discarded. Any difference between them is the J5's. On a BMW F33 6WB (issue #89, a fork's own sender) type 2 was about 3.5 times faster than 1 or 3: 368 bytes in 42–66 ms, 10 KB in 150–174 ms. So every MOST High call goes as type 2 (`MOST_TX_ASYNC`); `most_tx` 1, 2 and 3 all mean type 2 | fw, car |
 | Type 4 answers | may come seconds late: the head unit's MOST chip decides when a packetizer batch goes out; allow up to 10 s before calling a batch unanswered | fw, ? |
-| Small bitmaps | a C05 whose whole message (10-byte header + data) fits 45 bytes can go on the control channel even when bitmaps otherwise go over MOST High | ? |
+| Small bitmaps | a C05 whose whole message (10-byte header + data) fits 45 bytes may be taken on the control channel; the service sends none there, whatever its size (Pictures above) | ? |
 | Points per polygon | 40 in a batch; on the control channel 96 as nbtevo-carplay-advanced 1.5.2 sends them (99 accepted by the function itself), except mini-digital: 10 | car, emu |
 | Pacing | 100 ms a call: the next single call goes on its answer or after 100 ms, whichever is first (every family since 0.5.11; the MINI F54's measured figure below, until then 300 ms on families without one) | car |
 | Batch size | about 1000 bytes | emu |
@@ -65,16 +66,16 @@ Reference documents for the detail behind these tables:
 | Bitmap extended box | about 410x119 visible at x = -158, y = 0 | car |
 | Extended covers | GUIDANCE (layer order frame3 > frame2/frame1; speed and limit stay on top) | car |
 | Colours after conversion | the client's `chs_bitmap.colours` since 0.5.9: the service median-cuts to that many (2..255), 0 = as given (within ARGB1555); up to 0.5.8 always 8 on the MINI units, which banded smooth pictures, while 64, 128 and no cut looked better at about the same time. The tester pref `bmp_colours` overrides the client | car 2026-12-09 |
-| Segment bytes | 438 per call on the control channel; over MOST High (type 1) one call of 2002 bytes and more: the unit JOINS the blocks (one C05 of ~20 KB drew whole; both emulators draw only the first 2002 bytes) | car 2026-12-09 |
-| Segment cap (pref) | `bmp_seg_max` holds every C05 segment to at most that many bytes (64 up to the rule; default: the rule alone, 438 here). IDEmu's master mode drops MOST messages of 497 bytes and more on channel 25, so 438 is close to its edge there: `bmp_seg_max 400`. A car needs none | emu |
+| Segment bytes | 438 per call on the control channel; over MOST High (type 1) one call of 2002 bytes and more: the unit JOINS the blocks (one C05 of ~20 KB drew whole; both emulators draw only the first 2002 bytes). The service sends no picture on the control channel: 2002 a call on MOST High (`bmp_seg` sets another), 390 a record in a type 4 batch | car 2026-12-09 |
+| Segment cap (pref) | `bmp_seg_max` holds every C05 segment to at most that many bytes (64 up to the rule; default: the rule alone, 2002 here on MOST High, 390 in a batch). IDEmu's master mode drops MOST messages of 497 bytes and more on channel 25: `bmp_seg_max 400` there. A car needs none | emu |
 | Time per picture | type 0: ~100 ms a call (248x116 bands: 17 calls, 1.8 s); type 1: 7 KB in one call 0.7 s with a first picture's 4 extra calls; later pictures (C05 + one call) 200-400 ms, full width, any colour count | car 2026-12-09 |
 | SIDE and MAP | same surface 0x13: they exclude each other | car |
 | Needs | HUD coded; guidance needs HUDSelection Navi flag | car |
 | Day palette | from the firmware's day table (docs/HUD_COLOURS.md); not checked on the car | ref |
 | Colour table | HUD_COLOURS.md MINI F5x, classic design (FR coding byte 0x55 bits 1..0 = 1), day and night read from the firmware; the ID5 design is not reported | fw |
 | In emulation | needs the older units and `INIC_SEGMENT=45` exported before `run_live.sh`: the stand-in interface chip otherwise passes calls whole and the unit ignores any call over 50 data bytes (arrows, long texts, bitmaps). The car's MOST stack segments by itself | emu |
-| Type 4 in emulation | batches are not answered; the back end falls back to type 0 and remembers it | emu |
-| Type 4 in the car | batches answered only with errors: fall-back to type 0, kept; type 1 forced: guidance refresh 480 ms (type 0: 1200 ms) | car 2026-12-09 |
+| Type 4 in emulation | batches are not answered; the back end falls back to type 0 for the small calls and remembers it (pictures as type 2) | emu |
+| Type 4 in the car | batches answered only with errors: fall-back to type 0, kept (pictures as type 2, the first on probation); type 1 forced: guidance refresh 480 ms (type 0: 1200 ms) | car 2026-12-09 |
 | ImageGetSize | answers for picture 5 (120x72) and 0x13 (250x116); other forms refused (op 9, code 05) | car 2026-12-09 |
 | HUDSelection | 7c78 (0x4000 set) when asked by the service; unchanged while BMW's navigation draws | car 2026-12-09 |
 | Factory over DSI | the service sees no other client's calls and no status sent to the HMI: no factory sign reaches it (BMW's arrow drew over ours, then the HUD stayed blank). The HMI process does see them ("HUD seen 0101>205a"); since 0.4.0 its plugin forwards them (`SEEN`, PROTOCOL.md "Factory signs"), not tried in the car yet | car 2026-12-09; host tests |
@@ -134,7 +135,7 @@ Reference documents for the detail behind these tables:
 | Bitmap origin (HUD) | x ≥ -66, y ≥ -27: the extended box below. In HMIEmu the junction view's origin is at plane (196,62) and the plane takes x ≥ -196, y ≥ -62 | car, emu |
 | Bitmap nominal box (HUD) | SIDE: 256x116 at 0,0, fixed (emulated 6WB draws any size up to 288x178 from (0,0), Top_Frame_12 is 256x116). MAP: the measured 184x89. In the car 184x89 (Junction_View_12's ImageGetSize) is all of the cell that shows: a 256x116 SIDE picture at 0,0 loses its right 72 columns and its bottom 27 rows there | emu, car |
 | Bitmap extended box (HUD) | 250x116 at (-66,-27), fixed (not asked): the ImageGetSize of the HUD's picture cells 0x13 / 0x14, with 0x2C / 0x2D (184x89) in its bottom right corner. Car (issue #89, F33 6WB + HUD): a picture in 0x2C is cut at the cell's right and bottom edge and shows above and left of it; a ruler at (-194,-49) showed from about 27 rows above the cell, and to the left as far as the picture went (194 columns) above the speed row (the HUD's own speed covers the bottom left, about 23 rows of this box). Other HUD sizes there: frame 0x17 250x116, frame 0x26 256x116, 0x18/0x19 250x27, 0x27/0x28 250x31. HMIEmu's plane (482x211 at (-194,-49), the box up to 0.5.15) has no such cut | car |
-| Segment bytes | 200 on the control channel, 2002 over MOST High | emu, ref |
+| Segment bytes | 200 on the control channel (the service sends no picture there), 2002 over MOST High | emu, ref |
 | Segment on MOST High | 57344 bytes (56 KB) a C05 call with type 1: one MOST High block (the cluster grants 65 frames of 1006). The 2002 above was an emulator limit (HMIEmu MOST High stand-in, fixed 2026-12-11: 57.6 KB drew in one call). Car unmeasured | emu |
 | GUIDANCE box (HUD, instance 0x02) | not known; (88,12) 56x70 used as a guess | ? |
 | Slot buffer | 135,540 bytes; a second C05 replaces the first | emu |

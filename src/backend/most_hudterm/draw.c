@@ -834,14 +834,16 @@ static uint16_t surface_of(struct most_term *t, const struct chs_profile_bitmap 
   return b && b->surface ? (uint16_t)b->surface : t->names.jv[0];
 }
 
-/* Segment size and type of a bitmap's C05 calls on this terminal:
- *  - type 4 and CHS_QUIRK_BATCH_NO_C05 (the 6WB refuses C05 in a batch with ErrorAck (handle, 03)) or a MOST High bmp.most_tx (MINI
- *    digital; not with the switch bmp_tx 4): type 2, single MOST High messages of max_segment_high_bytes (6WB, MINI digital: 57344, one
- *    block, HMIEmu 2026-12-11), else max_segment_bytes for MOST High, else 2002;
- *  - type 4 otherwise: in the batch, 390 data bytes (one record of at most 400);
- *  - MOST High forced (the switch most_tx 1, 2 or 3): as the first, type 2;
- *  - the control channel: max_segment_ctrl_bytes (6WB 200), else max_segment_bytes when the profile's figure is for it (bmp.most_tx 0:
- *    the MINI's 438, car), else 200 for a family whose profile gives none (generic-most). */
+/* Segment size and type of a bitmap's C05 calls on this terminal (a picture never goes as type 0, 0.5.17: term_c05_tx):
+ *  - the terminal on type 4: in its batches, 390 data bytes (one record of at most 400), unless the family takes no C05 in a batch
+ *    (CHS_QUIRK_BATCH_NO_C05: the 6WB refuses them with ErrorAck (handle, 03)) or the profile sends bitmaps MOST High (bmp.most_tx
+ *    1..3, MINI digital; not with the switch bmp_tx 4);
+ *  - every other case, type 2 (single MOST High messages): the terminal on type 4 for the reasons above, on MOST High (decided, or
+ *    forced by the switch most_tx 1, 2 or 3), and on type 0 (fallen back, kept, or forced by most_tx 0) or on a value that is no type;
+ *    segments of max_segment_high_bytes (6WB, MINI digital: 57344, one block, HMIEmu), else max_segment_bytes when the profile's figure
+ *    is for MOST High, else 2002. No segment size of the control channel any more (max_segment_ctrl_bytes, the MINI's 438): no
+ *    picture goes there;
+ *  - 0 (and *tx 2) when type 2 does not carry this terminal's pictures (c05_high): the picture cannot go at all. */
 static uint32_t bmp_seg_rule(struct most_ctx *c, struct most_term *t, const struct chs_profile_bitmap *b, uint8_t *tx);
 
 /* The rule below, held to the bmp_seg_max preference when that is smaller (any transmission type). For emulators whose MOST bridge
@@ -861,14 +863,30 @@ static uint32_t bmp_seg_rule(struct most_ctx *c, struct most_term *t, const stru
   uint32_t big = b->max_segment_high_bytes && b->max_segment_high_bytes <= MOST_SEG_HIGH_MAX ? b->max_segment_high_bytes
                  : MOST_TX_HIGH(b->most_tx) && b->max_segment_bytes && b->max_segment_bytes <= 2002 ? b->max_segment_bytes
                                                                                          : 2002;
-  if ((ttx == 4 && ((c->prof->quirks & CHS_QUIRK_BATCH_NO_C05) || (MOST_TX_HIGH(b->most_tx) && !c->pref_bmp_tx4))) || MOST_TX_HIGH(ttx)) {
-    *tx = MOST_TX_ASYNC;
-    return c->pref_seg ? c->pref_seg : big;
+  if (ttx == 4 && !(c->prof->quirks & CHS_QUIRK_BATCH_NO_C05) && !(MOST_TX_HIGH(b->most_tx) && !c->pref_bmp_tx4)) {
+    *tx = MOST_TX_TERM; /* in the type 4 batch */
+    return MOST_REC_MAX - 10;
   }
-  *tx = MOST_TX_TERM;
-  if (ttx == 4) return MOST_REC_MAX - 10;
-  if (b->max_segment_ctrl_bytes) return b->max_segment_ctrl_bytes;
-  return b->most_tx == 0 && b->max_segment_bytes ? b->max_segment_bytes : 200;
+  *tx = MOST_TX_ASYNC;
+  if (term_c05_tx(t, MOST_TX_ASYNC) < 0) return 0;
+  return c->pref_seg ? c->pref_seg : big;
+}
+
+/* 1 when a picture can go to this area now (bmp_seg_rule): not when type 2 does not carry the terminal's pictures */
+int draw_bmp_ok(struct most_ctx *c, struct most_term *t, uint8_t area)
+{
+  const struct chs_profile_bitmap *b = bmp_of(c, t, area);
+  uint8_t tx;
+  return b && b->supported && bmp_seg_bytes(c, t, b, &tx) != 0;
+}
+
+/* a picture refused by the rule (none goes as type 0): logged once per terminal at level 0, then at level 2 */
+static int bmp_refused(struct most_ctx *c, struct most_term *t, const char *what)
+{
+  most_log(c, t->c05_logged ? 2 : 0, "most: 82/%02x: %s: type 2 does not carry pictures on this terminal, and a picture never goes as type 0",
+           t->inst, what);
+  t->c05_logged = 1;
+  return CHS_E_UNSUPPORTED;
 }
 
 static int limit(struct chs_limit *lim, uint8_t what, int32_t l, int32_t asked)
@@ -1013,6 +1031,8 @@ int draw_bitmap(struct most_ctx *c, struct most_term *t, uint8_t area, const str
   if (t->bs.active) return CHS_E_BUSY;
   if (bmp_unanswered(c, t)) return CHS_E_BUSY;
   if (!p->w || !p->h || !p->argb) return CHS_E_ARG;
+  seg = bmp_seg_bytes(c, t, b, &tx); /* the type it goes with: 2, or 4 in the batch; never 0 */
+  if (!seg) return bmp_refused(c, t, "picture refused");
   t->bmp_clear_due = t->bmp_clear_again = 0; /* a new picture: no clear waits any more */
   /* the box the picture has to sit in: nominal (as measured when the profile has none), or the extended one */
   box = b->nominal;
@@ -1063,7 +1083,6 @@ int draw_bitmap(struct most_ctx *c, struct most_term *t, uint8_t area, const str
   }
   if (r < 0) return limit(lim, CHS_LIM_BYTES, (int32_t)max, -r);
   if (r == 0) return CHS_E_ARG;
-  seg = bmp_seg_bytes(c, t, b, &tx);
   segs = chs_udiv((uint32_t)r + seg - 1, seg);
   if (segs > 255) return limit(lim, CHS_LIM_BYTES, (int32_t)(255 * seg), r); /* the segment count is one byte */
   memset(&t->bs, 0, sizeof t->bs);
@@ -1175,6 +1194,10 @@ void draw_bitmap_again(struct most_ctx *c, struct most_term *t, uint8_t area)
   uint8_t tx, d[2];
   if (!b || !b->supported || !t->bs.len || !t->bs.buf) return;
   seg = bmp_seg_bytes(c, t, b, &tx);
+  if (!seg) { /* type 2 does not carry pictures here: not again as type 0 */
+    bmp_refused(c, t, "picture not sent again");
+    return;
+  }
   segs = chs_udiv(t->bs.len + seg - 1, seg);
   if (segs > 255) return;
   t->bs.segs = (uint8_t)segs;

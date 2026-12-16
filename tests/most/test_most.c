@@ -1197,7 +1197,8 @@ static void t_bitmap(void)
   int r;
   memset(&p, 0, sizeof p);
   p.argb = g_pix;
-  /* MINI, control channel: 248 x 116 at 0,0 into SIDE: 7192 bytes in 438-byte segments = 17 calls */
+  /* MINI, the switch most_tx 0: the small calls on the control channel, the picture as type 2 (never type 0, 0.5.17): 248 x 116
+   * at 0,0 into SIDE, 7192 bytes in segments of 2002 (MOST High; 438, the profile's figure, is the control channel's) = 4 calls */
   wipe();
   set_pref("family", "mini-f5x-hud");
   set_pref("most_tx", "0");
@@ -1207,7 +1208,7 @@ static void t_bitmap(void)
   run(100);
   /* bitmap_probe: the profile's figures at once, the measurement after */
   r = B->bitmap_probe(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &bi);
-  CHECK(r == 0 && bi.supported && bi.source == CHS_SRC_PROFILE && bi.nominal.w == 250 && bi.max_segment_bytes == 438);
+  CHECK(r == 0 && bi.supported && bi.source == CHS_SRC_PROFILE && bi.nominal.w == 250 && bi.max_segment_bytes == 2002 && bi.most_tx == 2);
   g_chg = 0;
   run(100);
   CHECK(g_chg & CHS_CHG_PROBE);
@@ -1221,21 +1222,22 @@ static void t_bitmap(void)
   CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE, &p, &lim) == CHS_E_BUSY);
   run(2000);
   CHECK(B->busy(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE) == 0);
-  STUB(count("00 t0 c05:0013000000008301110") == 1 && count(" c05:") == 17);
-  CHECK(count("00 t0 c05:0013000000008301") == 1); /* segment 1 at 0,0 in format 83 */
-  CHECK(strstr(LOG, "00 t0 220:0013\n00 t0 c05:") == LOG);
+  STUB(count("00 t2 c05:0013000000008301040") == 1 && count(" c05:") == 4);
+  CHECK(count("00 t2 c05:0013000000008301") == 1); /* segment 1 at 0,0 in format 83 */
+  CHECK(count(" t0 c05:") == 0 && count(" c05:") == count(" t2 c05:"));
+  CHECK(strstr(LOG, "00 t0 220:0013\n00 t2 c05:") == LOG);
   CHECK(count("204:001001\n00 t0 204:001301\n00 t0 20e:00140013\n") == 1);
   r = B->bitmap_probe(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &bi);
   dump("calls");
-  if (bi.calls_per_picture != 21) fprintf(stderr, "calls_per_picture %u ms %u\n", (unsigned)bi.calls_per_picture, (unsigned)bi.ms_per_picture);
+  if (bi.calls_per_picture != 8) fprintf(stderr, "calls_per_picture %u ms %u\n", (unsigned)bi.calls_per_picture, (unsigned)bi.ms_per_picture);
   CHECK(bi.calls_per_picture == count(" c05:") + 4); /* 220, the segments, 204 204 20e */
-  STUB(bi.calls_per_picture == 21);
+  STUB(bi.calls_per_picture == 8);
   /* the second picture is not shown again */
   clear_log();
   CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE, &p, &lim) == CHS_OK);
   run(2000);
-  CHECK(count("20e:") == 0 && count(" c05:") >= 1);
-  STUB(count(" c05:") == 17);
+  CHECK(count("20e:") == 0 && count(" c05:") >= 1 && count(" t0 c05:") == 0);
+  STUB(count(" c05:") == 4);
   /* limits: one pixel over the nominal box; the extended box at x -158; one pixel left of it */
   p.w = 251;
   CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE, &p, &lim) == CHS_E_TOO_BIG && lim.what == CHS_LIM_WIDTH && lim.limit == 250);
@@ -1685,8 +1687,12 @@ static void seg_max_run(const char *max, unsigned *longest, unsigned *calls, uin
   struct chs_picture p;
   struct chs_limit lim;
   struct chs_bitmap_info bi;
+  unsigned x, y;
   memset(&p, 0, sizeof p);
   p.argb = g_pix;
+  /* a picture that does not shrink much: a new colour every 2 pixels, another on every row (real fitting: several segments of 2002) */
+  for (y = 0; y < 116; y++)
+    for (x = 0; x < 248; x++) g_pix[y * 248 + x] = 0xff000000u | ((x / 2) * 0x0b1d2fu ^ y * 0x070b0du);
   wipe();
   set_pref("family", "mini-f5x-hud");
   set_pref("most_tx", "0");
@@ -1704,6 +1710,7 @@ static void seg_max_run(const char *max, unsigned *longest, unsigned *calls, uin
   CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE, &p, &lim) == CHS_OK);
   run(4000);
   CHECK(B->busy(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE) == 0);
+  CHECK(count(" t0 c05:") == 0 && count(" t2 c05:") >= 1); /* most_tx 0: the picture as type 2 all the same (0.5.17) */
   *longest = c05_longest(calls);
   close_be();
 }
@@ -1745,6 +1752,7 @@ static unsigned colours_run(const char *family, uint8_t display, const char *pre
   wipe();
   set_pref("family", family);
   set_pref("most_tx", "0");
+  set_pref("bmp_seg", "2000"); /* the fake logs about 2190 bytes of a call: the picture as type 2 in segments it logs whole */
   if (pref) set_pref("bmp_colours", pref);
   cluster(0x0101, 0);
   fake_size(F, 0x13, mini_digital ? 356 : 250, mini_digital ? 144 : 116);
@@ -1795,18 +1803,20 @@ static void t_bitmap_seg_max(void)
 {
   unsigned l0, n0, l1, n1, l2, n2;
   uint32_t s0, s1, s2;
-  seg_max_run(0, &l0, &n0, &s0);       /* the profile's 438 */
+  /* most_tx 0: the picture goes as type 2 (never type 0, 0.5.17), in MOST High segments of 2002 */
+  seg_max_run(0, &l0, &n0, &s0);       /* the rule's 2002 */
   seg_max_run("400", &l1, &n1, &s1);   /* IDEmu master mode: under 497 */
-  seg_max_run("2000", &l2, &n2, &s2);  /* above the rule: no effect */
-  CHECK(s0 == 438 && s1 == 400 && s2 == 438);
-  CHECK(n0 > 1 && l0 > 438);
-  CHECK(l1 == l0 - 38);                /* the full segments are 38 bytes shorter, the header the same */
-  CHECK(n1 >= n0 && n1 * 400 >= (n0 - 1) * 438); /* the same data in more calls */
+  seg_max_run("3000", &l2, &n2, &s2);  /* above the rule: no effect */
+  CHECK(s0 == 2002 && s1 == 400 && s2 == 2002);
+  if (n0 < 2 || l0 <= 2002) fprintf(stderr, "seg_max: %u calls, longest %u\n", n0, l0);
+  CHECK(n0 > 1 && l0 > 2002);
+  CHECK(l1 == l0 - 1602);              /* the full segments are 1602 bytes shorter, the header the same */
+  CHECK(n1 >= n0 && n1 * 400 >= (n0 - 1) * 2002); /* the same data in more calls */
   CHECK(l2 == l0 && n2 == n0);
-  STUB(n0 == 17 && n1 == 18);
+  STUB(n0 == 4 && n1 == 18);
   /* below the smallest limit: refused, the rule stays */
   seg_max_run("63", &l1, &n1, &s1);
-  CHECK(s1 == 438 && l1 == l0);
+  CHECK(s1 == 2002 && l1 == l0);
 }
 
 static void t_tones(void)
@@ -2368,28 +2378,350 @@ static void t_clear_after_answers(void)
 }
 
 /* a bitmap sent on type 4 and refused: the same picture again on the control channel */
-static void t_bitmap_fallback(void)
+/* ---- a picture (C05) never goes as type 0, the control channel (0.5.17) ------------------------------------------------------- */
+/* The families with pictures on MOST, and a picture each takes */
+struct c05_fam {
+  const char *family;
+  uint8_t d, a;
+  uint16_t host2;         /* 82/02's host (the 6WB's HUD) */
+  uint16_t sw, sh;        /* the size the fake answers for the junction view 0x13, 0 = none asked */
+  uint16_t w, h;
+  int16_t x, y;
+  uint8_t flags;
+  const char *t2, *t0;    /* "<inst> t2 c05:", "<inst> t0 c05:" */
+};
+static const struct c05_fam g_c05fam[] = {
+  { "mini-f5x-hud", CHS_DISPLAY_HUD, CHS_AREA_SIDE, 0, 250, 116, 248, 116, 0, 0, 0, "00 t2 c05:", "00 t0 c05:" },
+  { "mini-digital", CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, 0, 356, 144, 248, 116, 0, 0, 0, "00 t2 c05:", "00 t0 c05:" },
+  { "bmw-6wb", CHS_DISPLAY_HUD, CHS_AREA_MAP, 0x0102, 0, 0, 64, 32, -66, -27, CHS_BMP_EXTENDED, "02 t2 c05:", "02 t0 c05:" },
+};
+#define C05_FAMS (sizeof g_c05fam / sizeof g_c05fam[0])
+
+static void c05_open(const struct c05_fam *f, const char *tx)
+{
+  wipe();
+  set_pref("family", f->family);
+  if (tx) set_pref("most_tx", tx);
+  cluster(0x0101, f->host2);
+  if (f->sw) fake_size(F, 0x13, f->sw, f->sh);
+}
+/* one picture of the family's size; show_bitmap's answer */
+static int c05_show(const struct c05_fam *f, uint32_t ms)
 {
   struct chs_picture p;
   struct chs_limit lim;
+  int r;
   memset(&p, 0, sizeof p);
   p.argb = g_pix;
-  p.w = 248;
-  p.h = 116;
-  wipe();
-  set_pref("family", "mini-f5x-hud");
-  cluster(0x0101, 0);
+  p.w = f->w;
+  p.h = f->h;
+  p.x = f->x;
+  p.y = f->y;
+  p.flags = f->flags;
+  r = B->show_bitmap(C, f->d, f->a, &p, &lim);
+  run(ms);
+  return r;
+}
+/* the picture kind as the apps see it: in caps and in area_info */
+static int c05_offered(const struct c05_fam *f)
+{
+  struct chs_caps caps;
+  struct chs_area_info ai;
+  int c1, c2;
+  memset(&caps, 0, sizeof caps);
+  B->caps(C, &caps);
+  c1 = (caps.display[f->d].area[f->a].available & CHS_KIND_BITMAP) != 0;
+  memset(&ai, 0, sizeof ai);
+  c2 = B->area_info(C, f->d, f->a, &ai) == CHS_OK && (ai.available & CHS_KIND_BITMAP) != 0;
+  CHECK(c1 == c2);
+  return c1;
+}
+/* every C05 the fake saw: none as type 0 */
+static int c05_no_tx0(void)
+{
+  return count(" t0 c05:") == 0;
+}
+
+/* The fallback without MOST High at all (batches refused, type 2 unanswered): the small calls go on type 0, a picture never does: the
+ * one shown while type 4 was on probation is dropped, the apps hear that no picture can go (probe, caps, CHS_E_UNSUPPORTED). Up to
+ * 0.5.16 the picture went again as type 0 in 17 calls of 438 bytes. */
+static void t_bitmap_fallback(void)
+{
+  struct chs_guidance g = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "Ringstrasse", 1);
+  struct chs_bitmap_info bi;
+  const struct c05_fam *f = &g_c05fam[0];
+  c05_open(f, 0);
   F->refuse_batch = 1;
-  F->silent_tx1 = 1; /* no MOST High at all: type 1 goes unanswered too, then type 0 */
+  F->silent_tx1 = 1; /* no MOST High at all: type 2 goes unanswered too, then type 0 */
   CHECK(open_be() == 0);
-  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE, &p, &lim) == CHS_OK); /* while type 4 is on probation */
+  CHECK(c05_show(f, 0) == CHS_OK); /* while type 4 is on probation */
   run(7500);
   dump("bmpfallback");
-  CHECK(count("00 batch") >= 1 && count("00 t0 220:0013\n00 t0 c05:0013000000008301") == 1);
-  CHECK(count("00 t0 204:001001\n00 t0 204:001301\n00 t0 20e:00140013") == 1);
-  STUB(count("00 t0 c05:") == 17);
-  CHECK(B->busy(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE) == 0);
+  CHECK(count("00 batch") >= 1 && c05_no_tx0());
+  CHECK(bcount("type 0 from now on (kept); no pictures on this terminal") == 1);
+  CHECK(g_chg & CHS_CHG_PROBE);
+  CHECK(B->busy(C, f->d, f->a) == 0);
+  /* the apps hear of it: no picture kind, the probe unsupported, a picture refused (logged) */
+  CHECK(!c05_offered(f));
+  memset(&bi, 0xff, sizeof bi);
+  CHECK(B->bitmap_probe(C, f->d, f->a, &bi) == 1 && !bi.supported);
+  clear_log();
+  CHECK(c05_show(f, 3000) == CHS_E_UNSUPPORTED);
+  CHECK(count(" c05:") == 0 && bcount("picture refused: type 2 does not carry pictures") == 1);
+  CHECK(c05_show(f, 100) == CHS_E_UNSUPPORTED && bcount("picture refused") == 2); /* logged again (at level 2) */
+  /* the drawings go on, on type 0 */
+  draw_of(CHS_DISPLAY_HUD, &g);
+  CHECK(B->show_drawing(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &g_dr, &g_lim) == CHS_OK);
+  run(2000);
+  CHECK(count("00 t0 21d:") >= 1 && c05_no_tx0());
   close_be();
+  /* the next start (type 0 kept): pictures tried on type 2 again, the first one on probation */
+  cluster(0x0101, 0);
+  fake_size(F, 0x13, f->sw, f->sh);
+  CHECK(open_be() == 0);
+  run(300);
+  clear_log();
+  CHECK(c05_show(f, 3000) == CHS_OK);
+  CHECK(count("00 t2 c05:") >= 1 && c05_no_tx0() && count("00 t0 220:0013") == 1);
+  CHECK(bcount("pictures go as type 2 (the small calls on type 0)") == 1);
+  CHECK(c05_offered(f));
+  close_be();
+}
+
+/* The switch most_tx, every value, on each family with pictures: a picture goes as type 2 (or in a type 4 batch), never as type 0 */
+static void t_c05_tx_prefs(void)
+{
+  static const char *const txs[] = { 0, "0", "1", "2", "3", "4", "5", "9", "-1", "00", "x", "" };
+  unsigned i, j;
+  struct chs_bitmap_info bi;
+  for (i = 0; i < C05_FAMS; i++)
+    for (j = 0; j < sizeof txs / sizeof txs[0]; j++) {
+      const struct c05_fam *f = &g_c05fam[i];
+      int r;
+      c05_open(f, txs[j]);
+      CHECK(open_be() == 0);
+      run(500);
+      memset(&bi, 0, sizeof bi);
+      B->bitmap_probe(C, f->d, f->a, &bi);
+      CHECK(bi.supported && (bi.most_tx == 2 || bi.most_tx == 4));
+      clear_log();
+      r = c05_show(f, 5000);
+      if (r != CHS_OK || !c05_no_tx0() || count(" c05:") == 0)
+        fprintf(stderr, "%s most_tx '%s': show %d, %u C05 (%u as type 0)\n", f->family, txs[j] ? txs[j] : "(none)", r, count(" c05:"),
+                count(" t0 c05:"));
+      CHECK(r == CHS_OK);
+      CHECK(count(" c05:") >= 1 && c05_no_tx0());
+      CHECK(B->busy(C, f->d, f->a) == 0);
+      if (txs[j] && txs[j][0] == '0' && !txs[j][1]) /* most_tx 0: the small calls on the control channel, the picture as type 2 */
+        CHECK(count(f->t2) >= 1 && count(" c05:") == count(f->t2));
+      close_be();
+    }
+}
+
+/* MOST High refused or unanswered on each family: never a picture as type 0; refused (MINI F54, 6WB: no pictures on that terminal),
+ * or the terminal unavailable and tried again (MINI digital takes no type 0 at all) */
+static void t_c05_fallbacks(void)
+{
+  unsigned i;
+  for (i = 0; i < C05_FAMS; i++) {
+    const struct c05_fam *f = &g_c05fam[i];
+    int r;
+    c05_open(f, 0);
+    F->refuse_batch = 1;
+    F->silent_tx1 = 1;
+    CHECK(open_be() == 0);
+    r = c05_show(f, 8000);
+    CHECK(r == CHS_OK || r == CHS_E_BUSY);
+    run(8000);
+    r = c05_show(f, 25000); /* MINI digital: tried again every 10 s */
+    if (!c05_no_tx0()) fprintf(stderr, "%s: a picture as type 0\n", f->family);
+    CHECK(c05_no_tx0());
+    if (f->family[5] == 'd')
+      CHECK(r == CHS_E_BUSY || r == CHS_OK);
+    else
+      CHECK(r == CHS_E_UNSUPPORTED && !c05_offered(f));
+    close_be();
+  }
+  /* most_tx 0 forced on the MINI F54: the first picture on type 2 refused, then unanswered: no pictures, never type 0 */
+  for (i = 0; i < 2; i++) {
+    const struct c05_fam *f = &g_c05fam[0];
+    c05_open(f, "0");
+    if (i == 0) {
+      F->refuse_fkt = 0xC05;
+      F->refuse_n = 0xFF;
+    } else
+      F->silent_c05 = 1;
+    CHECK(open_be() == 0);
+    run(500);
+    clear_log();
+    CHECK(c05_show(f, 4000) == CHS_OK);
+    CHECK(count("00 t2 c05:") == 1 && c05_no_tx0()); /* the first segment, on probation */
+    CHECK(bcount(i == 0 ? "the first picture call on type 2 refused" : "the first picture call on type 2 not answered in 3 s") == 1);
+    CHECK(B->busy(C, f->d, f->a) == 0 && !c05_offered(f));
+    CHECK(c05_show(f, 1000) == CHS_E_UNSUPPORTED && c05_no_tx0());
+    close_be();
+  }
+}
+
+/* The type a terminal kept from an earlier start (state most_tx_00): 0 sends the small calls on the control channel and the
+ * pictures as type 2 (the first one on probation); 1 (an earlier version's) and 2 send them as type 2 at once */
+static void t_c05_kept(void)
+{
+  static const char *const kept[] = { "0\n", "1\n", "2\n", "3\n" };
+  const struct c05_fam *f = &g_c05fam[0];
+  unsigned i;
+  for (i = 0; i < 4; i++) {
+    c05_open(f, 0);
+    put_state("most_tx_00", kept[i]);
+    CHECK(open_be() == 0);
+    run(500);
+    clear_log();
+    CHECK(c05_show(f, 3000) == CHS_OK);
+    CHECK(count("00 t2 c05:") >= 1 && c05_no_tx0() && count(" c05:") == count("00 t2 c05:"));
+    CHECK(bcount("pictures go as type 2") == (i == 0 ? 1u : 0u));
+    clear_log();
+    CHECK(c05_show(f, 3000) == CHS_OK && count("00 t2 c05:") >= 1 && c05_no_tx0()); /* the second: no probation */
+    close_be();
+  }
+}
+
+/* The lowest level: whatever type a caller gives a C05 (term_call with 0, no CALL_BMP under most_mix, most_send itself with 0, 5,
+ * 0xFE, MOST_TX_TERM, a terminal type poked to 0 or no type), it goes as type 2; refused (nothing sent, logged) when type 2 does not
+ * carry pictures on the terminal. Only type 4 stays 4. */
+static void t_c05_low_level(void)
+{
+  static const uint8_t asked[] = { 0, 1, 2, 3, 5, 0x7F, 0xFE, MOST_TX_TERM };
+  static const uint8_t hdr[10] = { 0x00, 0x13, 0, 0, 0, 0, 0x83, 1, 1, 0 };
+  static const uint8_t pokes[] = { 0, 0xFE };
+  struct most_ctx *c;
+  struct most_term *t;
+  unsigned i;
+  uint8_t tx;
+  int r;
+  c05_open(&g_c05fam[0], "0");
+  CHECK(open_be() == 0);
+  run(500);
+  c = (struct most_ctx *)C;
+  t = most_term_of_display(c, CHS_DISPLAY_HUD);
+  CHECK(t != 0);
+  if (!t) return;
+  /* a raw call with type 0 */
+  clear_log();
+  CHECK(term_call(c, t, F_BITMAP, hdr, 10, 0, CALL_SINGLE | CALL_END) == 0);
+  term_pump(c, t);
+  run(500);
+  CHECK(count("00 t2 c05:0013000000008301010") == 1 && c05_no_tx0());
+  /* most_send itself, every value asked */
+  for (i = 0; i < sizeof asked; i++) {
+    clear_log();
+    tx = asked[i];
+    r = most_send(c, t->host, MOST_FB_HUD, 0, F_BITMAP, MOST_OP_START_RA, hdr, 10, &tx);
+    CHECK(r >= 0 && tx == 2 && count("00 t2 c05:") == 1 && c05_no_tx0());
+    run(100);
+  }
+  clear_log();
+  tx = 4;
+  CHECK(most_send(c, t->host, MOST_FB_HUD, 0, F_BITMAP, MOST_OP_START_RA, hdr, 10, &tx) >= 0 && tx == 4 && count("00 t4 c05:") == 1);
+  run(100);
+  /* other calls keep the type asked: type 0 for them */
+  clear_log();
+  tx = 0;
+  most_send(c, t->host, MOST_FB_HUD, 0, F_REMOVEALL, MOST_OP_START_RA, hdr, 2, &tx);
+  CHECK(tx == 0 && count("00 t0 220:0013") == 1);
+  run(100);
+  /* the terminal's type poked to 0 and to no type: the picture as type 2 */
+  for (i = 0; i < sizeof pokes; i++) {
+    c->pref_tx = -1;
+    t->tx = pokes[i];
+    t->tx_state = TXS_OK;
+    clear_log();
+    CHECK(c05_show(&g_c05fam[0], 3000) == CHS_OK);
+    CHECK(count("00 t2 c05:") >= 1 && c05_no_tx0() && count(" c05:") == count("00 t2 c05:"));
+  }
+  /* type 2 does not carry pictures here: nothing goes, whatever is asked, and it is logged */
+  t->c05_high = C05H_FAILED;
+  for (i = 0; i < sizeof asked; i++) {
+    clear_log();
+    tx = asked[i];
+    CHECK(most_send(c, t->host, MOST_FB_HUD, 0, F_BITMAP, MOST_OP_START_RA, hdr, 10, &tx) == MOST_SEND_REFUSED);
+    CHECK(count(" c05:") == 0 && bcount("picture call (C05) not sent") == 1);
+  }
+  clear_log();
+  g_chg = 0;
+  CHECK(term_call(c, t, F_BITMAP, hdr, 10, 0, CALL_SINGLE | CALL_END) == 0);
+  term_pump(c, t);
+  run(500);
+  CHECK(count(" c05:") == 0 && term_idle(t) && (g_chg & CHS_CHG_PROBE));
+  CHECK(c05_show(&g_c05fam[0], 500) == CHS_E_UNSUPPORTED && count(" c05:") == 0);
+  close_be();
+  /* most_mix on MOST High (most_tx 2): a C05 queued without CALL_BMP would get type 0 from the mix; it goes as type 2 */
+  c05_open(&g_c05fam[0], "2");
+  CHECK(open_be() == 0);
+  run(500);
+  c = (struct most_ctx *)C;
+  t = most_term_of_display(c, CHS_DISPLAY_HUD);
+  clear_log();
+  CHECK(term_call(c, t, F_REMOVEALL, hdr, 2, MOST_TX_TERM, CALL_SINGLE) == 0);
+  CHECK(term_call(c, t, F_BITMAP, hdr, 10, MOST_TX_TERM, CALL_SINGLE | CALL_END) == 0);
+  term_pump(c, t);
+  run(500);
+  CHECK(count("00 t0 220:0013") == 1 && count("00 t2 c05:") == 1 && c05_no_tx0());
+  close_be();
+}
+
+/* The picture modes with most_tx 0: bmp_swap on and off, bmp_delta (the 6WB's 0x81 layers), bmp_delta16 (the MINI's 0x83 layers),
+ * bmp_b2b off, most_mix off, bmp_tx 4, batch_tx1, bmp_seg; and 82/02 (the 6WB's HUD) with the cluster on 82/00 at the same time */
+static void t_c05_modes(void)
+{
+  static const struct { unsigned fam; uint8_t a; const char *k1, *v1, *k2, *v2; } m[] = {
+    { 2, CHS_AREA_MAP, "bmp_swap", "1", 0, 0 },
+    { 2, CHS_AREA_MAP, "bmp_swap", "0", 0, 0 },
+    { 2, CHS_AREA_SIDE, "bmp_swap", "0", "bmp_delta", "60000" },
+    { 0, CHS_AREA_SIDE, "bmp_delta16", "1", 0, 0 },
+    { 0, CHS_AREA_SIDE, "bmp_b2b", "0", 0, 0 },
+    { 0, CHS_AREA_SIDE, "most_mix", "0", 0, 0 },
+    { 0, CHS_AREA_SIDE, "bmp_tx", "4", 0, 0 },
+    { 0, CHS_AREA_SIDE, "batch_tx1", "1", 0, 0 },
+    { 0, CHS_AREA_SIDE, "bmp_seg", "500", 0, 0 },
+    { 1, CHS_AREA_MAP, "bmp_b2b", "0", 0, 0 },
+  };
+  unsigned i, k;
+  for (i = 0; i < sizeof m / sizeof m[0]; i++) {
+    struct c05_fam f = g_c05fam[m[i].fam];
+    f.a = m[i].a;
+    if (f.a == CHS_AREA_SIDE && m[i].fam == 2) { /* the 6WB's SIDE: 0,0 in its nominal box */
+      f.x = f.y = 0;
+      f.flags = 0;
+    }
+    c05_open(&f, "0");
+    set_pref(m[i].k1, m[i].v1);
+    if (m[i].k2) set_pref(m[i].k2, m[i].v2);
+    CHECK(open_be() == 0);
+    run(500);
+    clear_log();
+    for (k = 0; k < 3; k++) { /* three pictures, the middle ones changed a little (the layers) */
+      g_pix[k] ^= 0x00ffffffu;
+      CHECK(c05_show(&f, 4000) == CHS_OK);
+    }
+    if (!c05_no_tx0() || count(" c05:") == 0)
+      fprintf(stderr, "%s %s %s: %u C05, %u as type 0\n", f.family, m[i].k1, m[i].v1, count(" c05:"), count(" t0 c05:"));
+    CHECK(count(" c05:") >= 3 && c05_no_tx0());
+    CHECK(count(" c05:") == count(f.t2) + count(" b c05:"));
+    close_be();
+  }
+  /* 82/02 and 82/00 of a 6WB, both on type 0: the HUD's pictures as type 2; the cluster's drawings on type 0 */
+  {
+    struct chs_guidance g = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "Ringstrasse", 1);
+    c05_open(&g_c05fam[2], "0");
+    CHECK(open_be() == 0);
+    run(500);
+    clear_log();
+    draw_of(CHS_DISPLAY_CLUSTER, &g);
+    CHECK(B->show_drawing(C, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &g_dr, &g_lim) == CHS_OK);
+    CHECK(c05_show(&g_c05fam[2], 4000) == CHS_OK);
+    CHECK(count("02 t2 c05:") >= 1 && count("00 t0 ") >= 1 && c05_no_tx0());
+    close_be();
+  }
 }
 
 /* the size questions: not before the terminal is reachable; again on the new type after a fallback */
@@ -2791,6 +3123,11 @@ int main(void)
   T(t_no_text_with_bitmap);
   T(t_clear_after_answers);
   T(t_bitmap_fallback);
+  T(t_c05_tx_prefs);
+  T(t_c05_fallbacks);
+  T(t_c05_kept);
+  T(t_c05_low_level);
+  T(t_c05_modes);
   T(t_measure_order);
   T(t_null_parity);
   T(t_outline);

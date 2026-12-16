@@ -8,7 +8,8 @@
  * the hud_* ones carried over from nbtevo-carplay-advanced 1.5.2 with the same names and values:
  *   family            the family by name (a profile of src/profile), no detection
  *   most_tx           0, 2, 4: that transmission type always, no probation and no fallback; 1 and 3 (the other MOST High types of
- *                     the head unit's DSI) are taken as 2, the type every MOST High call goes with
+ *                     the head unit's DSI) are taken as 2, the type every MOST High call goes with. Pictures (C05) never go as type 0,
+ *                     whatever the value: with 0 they go as type 2 and only the other calls on the control channel (term.c)
  *   hud_comma         set: a comma in the distance stays a comma (else a point)
  *   hud_points        "<n>", 3..98: at most n points per polygon instead of the profile's figure (test switch; reported in area_info)
  *   hud_hide          "<handle> ...": up to 8 handles hidden with every picture (an F30 6WB's own bar 0x15 0x16)
@@ -561,6 +562,8 @@ static void most_caps(void *ctx, struct chs_caps *caps)
       ac->installed = k;
       ac->allowed = k;
       ac->available = av ? k : 0;
+      /* pictures never go as type 0: none while type 2 does not carry them on this terminal (0.5.17) */
+      if ((k & CHS_KIND_BITMAP) && !draw_bmp_ok(c, t, (uint8_t)a)) ac->available &= (uint8_t)~CHS_KIND_BITMAP;
       ac->shares = pd->area[a].shares;
       any |= k;
     }
@@ -601,6 +604,7 @@ static int most_area_info(void *ctx, uint8_t d, uint8_t a, struct chs_area_info 
   out->installed = pa->kinds & (uint8_t)~(CHS_KIND_VIDEO | CHS_KIND_GUIDANCE);
   out->allowed = out->installed;
   out->available = available(c, t) ? out->installed : 0;
+  if ((out->installed & CHS_KIND_BITMAP) && !draw_bmp_ok(c, t, a)) out->available &= (uint8_t)~CHS_KIND_BITMAP; /* never as type 0 */
   src = c->source;
   if (!(out->installed & CHS_KIND_DRAWING)) {
     out->source = src;
@@ -648,6 +652,8 @@ static void fill_probe(struct most_ctx *c, struct most_term *t, const struct chs
   uint32_t seg, est;
   memset(out, 0, sizeof *out);
   if (!b->supported) return;
+  seg = bmp_seg_bytes(c, t, b, &tx); /* type 2, or 4 in the batch; 0: type 2 does not carry pictures here and none goes as type 0 */
+  if (!seg) return;
   out->supported = 1;
   out->source = CHS_SRC_PROFILE;
   out->native_format = b->native_format;
@@ -665,7 +671,6 @@ static void fill_probe(struct most_ctx *c, struct most_term *t, const struct chs
   out->extended_covers = b->extended_covers;
   out->max_picture_bytes = b->max_picture_bytes;
   out->video = 0; /* video_* are not offered on MOST: an app sends pictures */
-  seg = bmp_seg_bytes(c, t, b, &tx);
   out->most_tx = tx == MOST_TX_TERM ? term_tx(c, t) : tx;
   out->max_segment_bytes = seg;
   if (t->bmp_meas == 2 && !b->nominal_fixed) {
@@ -706,7 +711,7 @@ static int most_bitmap_probe(void *ctx, uint8_t d, uint8_t a, struct chs_bitmap_
   }
   b = &c->prof->display[d].area[a].bmp;
   fill_probe(c, t, b, out);
-  if (!b->supported || t->bmp_meas >= 2 || b->nominal_fixed) return 1;
+  if (!out->supported || t->bmp_meas >= 2 || b->nominal_fixed) return 1;
   if (t->bmp_meas == 1) return 0;
   if (!available(c, t)) return 1;
   /* ImageGetSize on the surface, both forms (the F54 answers [h], the 6WB [h][01]) */

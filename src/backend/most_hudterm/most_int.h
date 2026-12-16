@@ -68,6 +68,12 @@ enum {
  * 535-586 ms as type 3, every one taken and shown. A switch or kept state that names 1 or 3 is taken as 2. */
 #define MOST_TX_HIGH(x) ((x) >= 1 && (x) <= 3)
 #define MOST_TX_ASYNC 2
+/* A picture (C05 ImageAddBitmap, every format: 0x81, 0x83) never goes as type 0, the control channel (0.5.17, the user's rule): it goes
+ * as type 2, or as a record of a type 4 batch where the family takes C05 in a batch. term_c05_tx() is the rule, most_send() applies it
+ * to every message the back end sends; a picture that type 2 cannot carry is refused (MOST_SEND_REFUSED), never sent as type 0. */
+#define MOST_SEND_REFUSED (-2)
+enum { C05H_UNTRIED = 0, C05H_OK = 1, C05H_FAILED = 2 }; /* most_term.c05_high: MOST High (type 2) and pictures on this terminal */
+#define MOST_C05_PROBE_MS 3000 /* the first picture on type 2 of a terminal on type 0: no answer in this long = type 2 does not carry them */
 
 /* ---- the link: DSI on the unit, UDP to HMIEmu on the computer, scripted in tests ---------------------------------------- */
 
@@ -155,6 +161,7 @@ enum { INF_NONE = 0, INF_SINGLE = 1, INF_BATCH = 2 };
 
 struct most_inflight {
   uint8_t kind, tx, retries, answered, busy, refused, err; /* err: an error answer other than busy */
+  uint8_t c05_probe;               /* a single C05 on type 2 that decides most_term.c05_high (term_pump) */
   uint16_t fkt, expect, got;
   uint32_t sent_ms, ans_ms;
   uint16_t fk[64];
@@ -181,6 +188,11 @@ struct most_term {
    * picture calls taken (ResultAck) and refused as not available (0x41). 3 refused or 8 s without an answer, none taken: failed. */
   uint32_t tx4_first_ms;
   uint16_t tx4_taken, tx4_na;
+  /* C05H_*: whether type 2 carries this terminal's pictures. FAILED: a type 2 call refused or unanswered on probation (the terminal fell
+   * back to type 0), or the first picture on type 2 of a terminal on type 0 refused or unanswered; then no picture goes at all (none
+   * goes as type 0) until the service starts again. OK: type 2 taken (decided, or a picture on it answered). */
+  uint8_t c05_high;
+  uint8_t c05_logged;               /* a picture refused for it was logged (draw.c bmp_refused: once at level 0) */
 
   /* queue and pacing */
   struct most_call *q;
@@ -374,8 +386,14 @@ int term_wait_left(struct most_ctx *c, struct most_term *t);
 int term_idle(const struct most_term *t);
 void term_on_rx(struct most_ctx *c, const struct most_rx *rx);
 void term_on_seen(struct most_ctx *c, const struct most_rx *rx); /* CHS_M_SEEN: what another process saw (factory signs) */
-uint8_t term_tx(const struct most_ctx *c, const struct most_term *t); /* type the next picture goes with */
+uint8_t term_tx(const struct most_ctx *c, const struct most_term *t); /* type the terminal's calls go with */
 uint8_t term_call_tx(const struct most_ctx *c, const struct most_term *t, uint8_t tx, uint8_t flags); /* most_mix applied */
+/* the type a C05 asked to go with `tx` goes with on this terminal: 2 or 4, never 0; -1 = it cannot go (type 2 does not carry pictures here) */
+int term_c05_tx(const struct most_term *t, uint8_t tx);
+/* every MOST message of the back end leaves through here; a C05 to 82/xx with term_c05_tx() applied (*tx: the type it went with).
+ * MOST_SEND_REFUSED when the rule stops it, else the link's result. */
+int most_send(struct most_ctx *c, uint16_t dst, uint8_t fb, uint8_t inst, uint16_t fkt, uint8_t op, const uint8_t *d, uint32_t n,
+              uint8_t *tx);
 void term_load_state(struct most_ctx *c, struct most_term *t);
 void term_take_learnt(struct most_ctx *c, struct most_term *t);
 void term_use_map(struct most_ctx *c, struct most_term *t, const struct most_map *m, uint8_t how, const char *why);
@@ -415,7 +433,8 @@ void draw_bitmap_again(struct most_ctx *c, struct most_term *t, uint8_t area);
 void text_refused(struct most_ctx *c, struct most_term *t, uint32_t now);
 void text_seen(struct most_term *t, uint16_t h, uint32_t now);
 int learn_texts(struct most_ctx *c, struct most_term *t);
-uint32_t bmp_seg_bytes(struct most_ctx *c, struct most_term *t, const struct chs_profile_bitmap *b, uint8_t *tx);
+uint32_t bmp_seg_bytes(struct most_ctx *c, struct most_term *t, const struct chs_profile_bitmap *b, uint8_t *tx); /* 0: cannot go */
+int draw_bmp_ok(struct most_ctx *c, struct most_term *t, uint8_t area);
 
 /* clear.c: the helper's path (tools/most_clear) */
 extern int g_most_clear_mode;
