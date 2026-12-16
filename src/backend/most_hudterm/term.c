@@ -2,12 +2,13 @@
  *
  * Transmission type (docs/ARCHITECTURE.md "most-hudterm"): type 4 by default; the calls of one picture go out as one batch of at most
  * MOST_BATCH_MAX bytes of records and the batch waits for its answers. A batch refused (an error to 0x300, or only errors) or
- * unanswered for 3 s while the type is on probation makes the terminal try type 1 (one MOST High message a call; the profile's
- * fallback 1, every family since 0.2.1: the F54 refused type 4 and drew with type 1, car 2026-12-09), itself on probation: the first
+ * unanswered for 3 s while the type is on probation makes the terminal try MOST High (one MOST High message a call, always as type 2;
+ * the profile's fallback, every family since 0.2.1: the F54 refused type 4 and drew with type 1, car 2026-12-09; type 2 since 0.5.16,
+ * MOST_TX_ASYNC in most_int.h), itself on probation: the first
  * call answered without an error decides it; an error answer or no answer in 3 s falls back to type 0 (the control channel, one call
  * at a time, the next after the answer or pace_ms). The decided type is kept in state/most_tx_XX next to the handle map.
- * CHS_QUIRK_NO_TX0: after type 1 also failed the terminal is unavailable and tried again from type 4 10 s later. The switch most_tx
- * forces a type.
+ * CHS_QUIRK_NO_TX0: after type 2 also failed the terminal is unavailable and tried again from type 4 10 s later. The switch most_tx
+ * forces a type (1 and 3 are taken as 2).
  * Car history of the types: hud.h sent everything with type 0 (car-verified on F54, 6WA, 6WB); issue #41 (a MINI F56 with a
  * 6WB-only cluster drew only with type 4, as the BMW navigation's own calls) added the switch hud_tx in 2.0.0.
  */
@@ -173,8 +174,9 @@ void term_load_state(struct most_ctx *c, struct most_term *t)
     term_text_override(c, t);
   }
   slot_name(name, "most_tx_", t->inst);
-  if (most_state_read(c, name, b, sizeof b) > 0 && (b[0] == '0' || b[0] == '1' || b[0] == '4')) {
+  if (most_state_read(c, name, b, sizeof b) > 0 && b[0] >= '0' && b[0] <= '4') {
     t->tx = (uint8_t)(b[0] - '0');
+    if (MOST_TX_HIGH(t->tx)) t->tx = MOST_TX_ASYNC; /* a 1 kept by an earlier version: MOST High is type 2 now */
     t->tx_state = TXS_OK;
     t->tx_kept = 1;
   }
@@ -189,7 +191,7 @@ void term_load_state(struct most_ctx *c, struct most_term *t)
 /* The type one call goes with (switch most_mix, on by default; 0 = off): while the terminal is on a MOST High type, only the segments of a
  * bitmap (CALL_BMP) take it; the small calls (polygons, texts, frame switches, the bar) go on the control channel, call by call, as
  * the BMW navigation and Wayglass send them (MOST High only for ImageAddBitmap). Car 2026-12-10, F54 with most_tx 1: the arrow came
- * seconds late. Not for a family that refuses type 0 (CHS_QUIRK_NO_TX0), and not while type 1 is on probation (the first call
+ * seconds late. Not for a family that refuses type 0 (CHS_QUIRK_NO_TX0), and not while MOST High is on probation (the first call
  * answered on it decides it, then the mix starts); with the switch most_tx it mixes at once. */
 uint8_t term_call_tx(const struct most_ctx *c, const struct most_term *t, uint8_t tx, uint8_t flags)
 {
@@ -397,11 +399,11 @@ static void tx_ok(struct most_ctx *c, struct most_term *t)
   if (t->tx_state == TXS_OK || c->pref_tx >= 0) return;
   t->tx_state = TXS_OK;
   slot_name(name, "most_tx_", t->inst);
-  most_state_write(c, name, t->tx == 4 ? "4\n" : t->tx == 1 ? "1\n" : "0\n");
+  most_state_write(c, name, t->tx == 4 ? "4\n" : MOST_TX_HIGH(t->tx) ? "2\n" : "0\n");
   most_log(c, 1, "most: 82/%02x takes transmission type %u", t->inst, t->tx);
 }
 
-/* a type 4 batch, or a type 1 call on probation, refused or unanswered */
+/* a type 4 batch, or a MOST High (type 2) call on probation, refused or unanswered */
 static void tx_failed(struct most_ctx *c, struct most_term *t, const char *why)
 {
   const struct chs_profile_display *pd = most_pd(c, t);
@@ -421,12 +423,12 @@ static void tx_failed(struct most_ctx *c, struct most_term *t, const char *why)
     }
     return;
   }
-  if (t->tx == 4 && pd && pd->most_tx_fallback == 1) {
-    t->tx = 1; /* on probation, decided by the first answer (term_pump) */
+  if (t->tx == 4 && pd && MOST_TX_HIGH(pd->most_tx_fallback)) {
+    t->tx = MOST_TX_ASYNC; /* on probation, decided by the first answer (term_pump) */
     t->tx_state = TXS_PROBE;
-    most_log(c, 0, "most: 82/%02x: batch %s: type 1 on probation", t->inst, why);
+    most_log(c, 0, "most: 82/%02x: batch %s: type %d on probation", t->inst, why, MOST_TX_ASYNC);
   } else if (c->prof->quirks & CHS_QUIRK_NO_TX0) {
-    t->tx = pd && pd->most_tx != 0xFF ? pd->most_tx : 4; /* tried again from the start */
+    t->tx = pd && pd->most_tx != 0xFF ? (MOST_TX_HIGH(pd->most_tx) ? MOST_TX_ASYNC : pd->most_tx) : 4; /* tried again from the start */
     t->tx_state = TXS_FAILED;
     t->tx_fail_ms = most_now(c);
     most_log(c, 0, "most: 82/%02x: %s; this family takes no type 0: unavailable, tried again in 10 s", t->inst, why);
@@ -522,7 +524,7 @@ int term_wait_left(struct most_ctx *c, struct most_term *t)
   const struct most_inflight *f = &t->inf;
   int32_t e;
   if (!c->pref_wait || !t->host || f->kind != INF_SINGLE || f->answered || t->qn < 2) return -1;
-  if (f->tx == 1 && t->tx_state == TXS_PROBE && c->pref_tx < 0) return -1; /* type 1 on probation waits for its answer */
+  if (MOST_TX_HIGH(f->tx) && t->tx_state == TXS_PROBE && c->pref_tx < 0) return -1; /* MOST High on probation waits for its answer */
   e = chs_since(most_now(c), f->sent_ms);
   return e >= (int32_t)c->pref_wait ? 0 : (int)(c->pref_wait - e);
 }
@@ -560,15 +562,15 @@ void term_pump(struct most_ctx *c, struct most_term *t)
         if (t->qn) send_single(c, t, q_at(t, 0), f->tx);
         return;
       }
-      if (f->tx == 1 && t->tx_state == TXS_PROBE && c->pref_tx < 0) { /* type 1 on probation: the first answer decides */
+      if (MOST_TX_HIGH(f->tx) && t->tx_state == TXS_PROBE && c->pref_tx < 0) { /* MOST High on probation: the first answer decides */
         if (f->answered && f->err) {
-          tx_failed(c, t, "a type 1 call refused");
+          tx_failed(c, t, "a type 2 call refused");
           return;
         }
         if (f->answered) {
           tx_ok(c, t);
         } else if (chs_since(now, f->sent_ms) >= 3000) {
-          tx_failed(c, t, "a type 1 call not answered in 3 s");
+          tx_failed(c, t, "a type 2 call not answered in 3 s");
           return;
         } else {
           return;

@@ -287,6 +287,21 @@ static uint32_t last_desc_element(void)
 
 static int count_method(uint16_t method) { return fake_count(&F, method); }
 
+/* the upper word of guiding-step threshold k (0..3) of the last ManeuverState (000A, model type 22) the fake B006 received:
+ * 0x408F4000 = 1000 m, 0x412E8480 = 1000 km, 0x40690000 = 200 m */
+static uint32_t last_threshold_hi(unsigned k)
+{
+  int i;
+  for (i = F.n - 1; i >= 0; i--) {
+    const struct fc_msg *m = &F.msg[i];
+    if (m->method == 0x000A && m->len >= 22 + 32 && m->pl[8] == 0x22) {
+      const uint8_t *e = m->pl + 22 + 8 * k;
+      return ((uint32_t)e[0] << 24) | ((uint32_t)e[1] << 16) | ((uint32_t)e[2] << 8) | e[3];
+    }
+  }
+  return 0xDEADBEEF;
+}
+
 static void bars(uint32_t *px, unsigned w, unsigned h)
 {
   static const uint32_t c[4] = { 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu };
@@ -436,6 +451,7 @@ static void test_flow(void)
   pump(500);
   CHECK(ric_session_guiding());
   CHECK(last_desc_element() == 0xFFFFFFFFu);  /* no picture yet: the description names nothing */
+  CHECK(last_threshold_hi(2) == 0x408F4000u);  /* and the third guiding-step threshold is the arrow's 1000 m */
   memset(&caps, 0, sizeof caps);
   P->caps(g_pctx, &caps);
   CHECK(caps.display[1].area[CHS_AREA_MAP].available == (CHS_KIND_VIDEO | CHS_KIND_BITMAP));
@@ -464,6 +480,9 @@ static void test_flow(void)
   CHECK(count_method(0x000B) == 1 && fake_last(&F, 0x000B)->pl[8] == 0x07 && fake_last(&F, 0x000B)->pl[16] == 6 &&
         fake_last(&F, 0x000B)->pl[35] == 0x02 && fake_last(&F, 0x000B)->pl[38] == 0x00);
   CHECK(last_desc_element() == PIP_JUNC_ID);   /* the description names the detailed maneuver */
+  /* with the video the third threshold is 1000 km, so 300 m (and any distance) is guiding level 3, where the cluster switches
+   * its video input on; the fourth stays 200 m */
+  CHECK(last_threshold_hi(2) == 0x412E8480u && last_threshold_hi(3) == 0x40690000u);
   {
     int at_chk = -1, at_res = -1, at_att = -1;
     for (i = n006; i < F.n; i++) {
@@ -519,6 +538,7 @@ static void test_flow(void)
   pump(200);
   CHECK(count_method(0x000B) == 3 && fake_last(&F, 0x000B)->pl[35] == 0xFF && fake_last(&F, 0x000B)->pl[38] == 0xFF);
   CHECK(last_desc_element() == 0xFFFFFFFFu);
+  CHECK(last_threshold_hi(2) == 0x408F4000u);  /* the arrow's thresholds again */
   pip_get_stats(&ps);
   CHECK(!ps.playing && !ps.element_on);
   close_all();

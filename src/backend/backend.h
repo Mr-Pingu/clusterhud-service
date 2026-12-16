@@ -60,7 +60,7 @@ struct chs_profile_handles {
   uint16_t frame2, frame3;              /* further frames (layer order in FAMILIES.md) */
   uint16_t junction[2];                 /* junction-view surfaces (SIDE / MAP) */
   uint16_t frame3_text[2];              /* texts of frame 3 */
-  uint16_t side_text[4];                /* further text handles (none known yet) */
+  uint16_t side_text[4];                /* further text handles of frame 3 (6WB: 0x29, its street line), emptied with the pictures of bmp_swap */
 };
 
 struct chs_profile_display {
@@ -91,7 +91,7 @@ struct chs_profile {
 
 #define CHS_QUIRK_POLY_FIRST_POINT 0x0001u /* drop points on a straight line before sending (MINI digital freeze) */
 #define CHS_QUIRK_NO_TX0           0x0002u /* type 0 is refused: no fallback below type 4 */
-#define CHS_QUIRK_BATCH_NO_C05     0x0004u /* 0x300 batch refuses C05: bitmaps go type 1 or control channel */
+#define CHS_QUIRK_BATCH_NO_C05     0x0004u /* 0x300 batch refuses C05: bitmaps go MOST High (type 2) or control channel */
 #define CHS_QUIRK_DOUBLE_ANSWER    0x0008u /* every SOME/IP request is answered twice (Supra) */
 #define CHS_QUIRK_KIND2_GREY       0x0010u /* polygon kind 2 is always grey: use kind 3 (6WB) */
 /* 0x0020 was CHS_QUIRK_NEEDS_SETVIS (6WB, SetVisibility as well as the buffer swap): removed in 0.5.11, the swap shows the plane */
@@ -100,6 +100,7 @@ struct chs_profile {
 #define CHS_QUIRK_C05_BGR          0x0100u /* C05 0x83 pictures show red and blue swapped: sent blue first (MINI digital) */
 #define CHS_QUIRK_FRAMES_EXCL      0x0400u /* the guidance frame and the junction view (MAP) never show together: the map wins while up (MINI digital) */
 #define CHS_QUIRK_KOMBI_NAV        0x0200u /* the cluster shows pictures only with its navigation view selected: E0/0 702 Set 0x0400 first (MINI digital) */
+#define CHS_QUIRK_BMP_SWAP         0x0800u /* bitmaps: every picture whole, into the hidden one of the two surfaces, then shown with its frame and swapped (6WB HUD, car) */
 
 const struct chs_profile *chs_profile_find(const char *family); /* NULL if unknown */
 const struct chs_profile *chs_profile_generic(uint8_t transport);

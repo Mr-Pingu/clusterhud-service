@@ -63,8 +63,11 @@ enum {
 #define MOST_SEG_HIGH_MAX 57344 /* picture bytes in one type-1 C05 call: one MOST High block of up to 61 frames of 1006 (HMIEmu 2026-12-11) */
 #define MOST_TX_TERM 0xFF      /* a call that goes with the terminal's type */
 /* Types 1..3 are the head unit's "async" types (libimp_sys_most_base DSYSMOSTTypes::isAsyncMsg; isCtrlMsg = 0 and 4): all three go
- * to MOST High. 1 is what CHBFunctionBase::setUseAsynchChannel(true) sets; 2 and 3 only by the switch most_tx (car test, untried). */
+ * to MOST High. 1 is what CHBFunctionBase::setUseAsynchChannel(true) sets. Every MOST High call goes as type 2 (MOST_TX_ASYNC): on
+ * a 6WB with HUD (nbtevo-carplay-advanced issue 89) a 10 KB C05 took 150-174 ms as type 2 against 546-561 ms as type 1 and
+ * 535-586 ms as type 3, every one taken and shown. A switch or kept state that names 1 or 3 is taken as 2. */
 #define MOST_TX_HIGH(x) ((x) >= 1 && (x) <= 3)
+#define MOST_TX_ASYNC 2
 
 /* ---- the link: DSI on the unit, UDP to HMIEmu on the computer, scripted in tests ---------------------------------------- */
 
@@ -159,7 +162,7 @@ struct most_inflight {
 };
 
 struct most_bmpstream {
-  uint8_t active, area, fmt, segs, next, tx, show, flags; /* tx: MOST_TX_TERM or 1 */
+  uint8_t active, area, fmt, segs, next, tx, show, flags; /* tx: MOST_TX_TERM or MOST_TX_ASYNC; flags 1 layer, 2 swap */
   uint8_t tail;                                              /* bmp_delta: after the last segment, an empty picture on the second surface (the layer goes) */
   uint16_t surf, other;
   int16_t x, y;
@@ -220,6 +223,8 @@ struct most_term {
   char side_line[2][97];
   uint8_t bmp_shown[CHS_AREAS];
   uint8_t layer_shown;              /* dev switch bmp_layer: the second picture surface is shown over the first */
+  uint16_t swap_up;                 /* bmp_swap: the surface whose picture is shown, 0 none */
+  uint8_t swap_texts;               /* bmp_swap: the frame's own texts emptied since the terminal was last forgotten */
   uint8_t bmp_redo;                 /* area + 1 of a picture to send again (after a transmission-type fallback) */
 
   /* texts: coding fallback (1.3.9 #26), Hangul (1.3.11 #27), the navigation's text handles (1.5.0 #28) */
@@ -256,6 +261,7 @@ struct most_term {
   int16_t dl_x, dl_y;
   uint16_t dl_w, dl_h;
   uint32_t dl_len;                  /* the base's size as sent */
+  uint32_t dl_ms;                   /* when the base was sent (bmp_delta's third number: a new one at least that often) */
 };
 
 /* ---- the back end's context ------------------------------------------------------------------------------------------- */
@@ -302,6 +308,7 @@ struct most_ctx {
   uint32_t trace_left;              /* switch most_trace N: the next N calls and answers of the HUD terminal go to the log (a test) */
   uint32_t pref_delta;              /* bmp_delta: 0x81 pictures go as a layer of the changed pixels over the last whole one while the layer is at most this many bytes (default 4 * 1006, 0 = off) */
   uint8_t delta_map;                /* bmp_delta "<bytes> 0": the MAP area (video) left out; default 1 = included */
+  uint16_t delta_base_s;            /* bmp_delta "<bytes> <map> <seconds>": a whole picture (a new base) at least this often, 0 = only when needed; default 10 */
   uint32_t *dl_base;                /* the base, a tight ARGB copy (allocated with the first one) */
   uint32_t pref_delta16;            /* bmp_delta16: the same for 0x83 pictures of profiles with layer16 (default 0 = off until a car test) */
   uint8_t *dl_lay;                  /* the layer's pixels (0x83) */
@@ -311,6 +318,7 @@ struct most_ctx {
   uint16_t empty_n;
   uint8_t pref_layer;               /* dev switch bmp_layer 1 (a test: can two picture surfaces be shown over each other?): a picture smaller than the box goes to the second surface */
   uint8_t pref_noclear;             /* switch bmp_noclear 1: no RemoveAll before a C05 once the slot has shown one (C05 replaces it) */
+  int8_t pref_swap;                 /* switch bmp_swap: 0 off, 1 on for any family with two surfaces, -1 (no switch) the profile's CHS_QUIRK_BMP_SWAP */
   uint8_t pref_b2b;                 /* a bitmap's RemoveAll not waited for, its C05 right after (default; switch bmp_b2b 0 = off) */
   uint8_t pref_bmp_tx4;             /* switch bmp_tx 4: a profile's bmp.most_tx 1 ignored, bitmaps in the type 4 batches (not BATCH_NO_C05) */
   uint16_t pref_seg;                /* switch bmp_seg: type-1 bitmap segment bytes, a test of the real unit; 0 = the rule */

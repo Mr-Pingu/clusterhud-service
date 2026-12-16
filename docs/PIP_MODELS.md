@@ -201,6 +201,15 @@ visible shows nothing. `CHS_PIP_SCREEN_CONTEXT=0` opens an application context a
    (section 3). With the earlier form (a HighBranch element 0x03000000 named by the description) resource alone and
    resource + element did not show anything and the picture appeared within 2 s of the description [EXP r4 phases A-C];
    with the current form the picture needs the attach and the description naming it [EXP f1, f2].
+   **Guiding level 3.** The cluster's HMI switches its video input on only in guiding level 3: its statechart (HMIEmu
+   `hmiemu/families/g30_high/statechart.py`, the G30 High image) enters `PIPControl.PIP_On` from `GuidingLevel_3`, which the
+   guiding steps 31 and 32 enter, i.e. a CCP distance below the third threshold of the ManeuverState (model 0x22); steps 0, 1
+   and 2 never show the video. No other widget of that HMI uses the video: its only users are the navigation's guiding level
+   (instrument display) and the HUD's high-guidance widget. With the arrow's thresholds (10000, 5000, 1000, 200 m) the map
+   showed only in the last kilometre before a turn, and not at all at a far distance (the first placeholder's 20000 m, runs n1-n5; the current placeholder's 0 m is level 3). So while the
+   description names the video's element the codec sends 3000, 2000, 1000 km and 200 m (`g_steps_pip` in
+   `ric_codec_fw.c`): every distance is in level 3 and the video stays for the whole route [EXP g1: at 3000 m no picture with the old thresholds, the video with these]. NBT-AAD reaches the same level
+   with a fixed 180 m distance under a third threshold of 1000 m.
 3. Frames with the plane of the current selection and a new FrameId each [FW-High 0x41b508]. A frame for the other
    plane is rejected ("DisplaySelection not as expected").
 4. Cluster panel or HUD, never both: the sink is where the HMI puts navigation (TS_Navi_Switch); with
@@ -230,6 +239,7 @@ reserved bytes.
 | n1-n5 | picture with no app guidance (`pip_send -n`, cluster sink): placeholder with the distance left out (CCP 20000 m, then 100 m), with a blank road, then a left turn in 300 m with "Main Street", then the same in 0 m without a road | the first three: all answers 00, frames accepted, **no picture**; the last two: **colour bars in the map area** ("Main Street" and "300 m", or an empty street line and "0 m") |
 | n6 | `pip_send -n` (video alone, no guidance), the cluster sink: the final placeholder | **colour bars in the cluster map area**, "0 m" box |
 | n7 | the same with the HUD sink (`run g30-high` with the developer switch `HMIEMU_DEV_KPATCH=112a585:06`, which sets "navigation in the HUD" in the coding; without it the run's sink is the cluster) | **colour bars in the HUD guidance box**, "0 m" box |
+| g1 | `tools/pip_send -m 3000` (a left turn 3000 m away with "Main Street", video, cluster sink) for 70 s each: 0.5.15 (thresholds 10000, 5000, 1000, 200 m), then 0.5.16 (3000, 2000, 1000 km, 200 m while the video's element is named), on one running `g30-high` | both: sink 620 x 313, about 140 frames in 30 s, none dropped, all answers 00. 0.5.15: **no picture**, the turn panel with the arrow and "3 km" (guiding step 2). 0.5.16: **colour bars in the cluster map area** with "Main Street" and "3 km" (guiding step 31) |
 | c2 | c1 with the display sink unreachable (the family stays generic-someip, as clusterhud 0.3.0 had it without a pref) | the client is told the HUD is not fitted and claims the cluster only; the arrow still shows in the HUD (the cluster puts the navigation where it is coded) |
 
 ## 9. Proof pictures

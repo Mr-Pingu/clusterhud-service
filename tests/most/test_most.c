@@ -475,7 +475,7 @@ static void t_fallback(void)
   CHECK(open_be() == 0);
   show(CHS_DISPLAY_HUD, &g);
   run(6200);
-  CHECK(count("00 batch") == 1 && count("00 t1 ") >= 1);
+  CHECK(count("00 batch") == 1 && count("00 t2 ") >= 1);
   CHECK(get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '0');
   CHECK(count("00 t0 21d:") == 1 && count("00 t0 204:000101") == 1); /* drawn again on the control channel */
   CHECK(g_chg & CHS_CHG_CAPS);
@@ -554,8 +554,8 @@ static void t_fallback(void)
   show(CHS_DISPLAY_HUD, &g);
   run(2000);
   /* most_mix (default): once type 1 is decided the small calls go on type 0, the frame switch among them */
-  CHECK(count("00 batch") == 1 && count("00 t1 ") >= 1 && count("00 t0 21d:") == 1 && count("00 t1 21d:") == 0);
-  CHECK(get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '1');
+  CHECK(count("00 batch") == 1 && count("00 t2 ") >= 1 && count("00 t0 21d:") == 1 && count("00 t2 21d:") == 0);
+  CHECK(get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '2');
   close_be();
   cluster(0x0101, 0);
   fake_size(F, 5, 120, 72);
@@ -574,8 +574,8 @@ static void t_fallback(void)
   CHECK(open_be() == 0);
   show(CHS_DISPLAY_HUD, &g);
   run(2000);
-  CHECK(count("00 batch") == 1 && count("00 t1 21d:") == 1 && count(" t0 ") == 0);
-  CHECK(get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '1');
+  CHECK(count("00 batch") == 1 && count("00 t2 21d:") == 1 && count(" t0 ") == 0);
+  CHECK(get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '2');
   close_be();
   /* 4 -> 1 -> 0: a type 1 call refused with an error */
   wipe();
@@ -587,7 +587,7 @@ static void t_fallback(void)
   F->refuse_n = 0xFF;
   CHECK(open_be() == 0);
   run(500);
-  CHECK(count("00 t1 c04:") >= 1 && get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '0');
+  CHECK(count("00 t2 c04:") >= 1 && get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '0');
   close_be();
   /* switch most_tx 1 with most_mix 0: every call a single MOST High call */
   wipe();
@@ -598,7 +598,7 @@ static void t_fallback(void)
   CHECK(open_be() == 0);
   show(CHS_DISPLAY_HUD, &g);
   run(1000);
-  CHECK(count("00 t1 21d:") == 1 && count("batch") == 0 && count(" t0 ") == 0);
+  CHECK(count("00 t2 21d:") == 1 && count("batch") == 0 && count(" t0 ") == 0);
   CHECK(bcount("every call with the MOST High type (switch most_mix 0)") == 1);
   close_be();
   /* switch most_tx 1, most_mix on (the default): the drawing's small calls on type 0, none on type 1 or 4 */
@@ -609,7 +609,7 @@ static void t_fallback(void)
   CHECK(open_be() == 0);
   show(CHS_DISPLAY_HUD, &g);
   run(1000);
-  CHECK(count("00 t0 21d:") == 1 && count("00 t1 21d:") == 0 && count("batch") == 0 && count(" t4 ") == 0);
+  CHECK(count("00 t0 21d:") == 1 && count("00 t2 21d:") == 0 && count("batch") == 0 && count(" t4 ") == 0);
   CHECK(bcount("switch most_mix") == 0);
   close_be();
   /* a family that refuses type 0 (mini-digital, CHS_QUIRK_NO_TX0): no mix, the small calls stay on type 1 */
@@ -619,9 +619,9 @@ static void t_fallback(void)
   cluster(0x0101, 0);
   CHECK(open_be() == 0);
   run(1000);
-  CHECK(count(" t0 ") == 0 && count("00 t1 ") >= 1);
+  CHECK(count(" t0 ") == 0 && count("00 t2 ") >= 1);
   close_be();
-  /* switch most_tx 3 with most_mix 0: the other MOST High types go as single calls with their own number, nothing on 0, 1 or 4 */
+  /* switch most_tx 3 with most_mix 0: taken as type 2 (every MOST High call goes as type 2), single calls, nothing on 0, 1, 3 or 4 */
   wipe();
   set_pref("family", "mini-f5x-hud");
   set_pref("most_tx", "3");
@@ -630,8 +630,8 @@ static void t_fallback(void)
   CHECK(open_be() == 0);
   show(CHS_DISPLAY_HUD, &g);
   run(1000);
-  CHECK(count("00 t3 21d:") == 1 && count("batch") == 0 && count(" t0 ") == 0 && count(" t1 ") == 0 && count(" t4 ") == 0);
-  CHECK(bcount("transmission type 3 (switch most_tx)") == 1);
+  CHECK(count("00 t2 21d:") == 1 && count("batch") == 0 && count(" t0 ") == 0 && count(" t1 ") == 0 && count(" t3 ") == 0 && count(" t4 ") == 0);
+  CHECK(bcount("transmission type 2 (switch most_tx 3: MOST High always goes as type 2)") == 1);
   close_be();
   /* most_tx 5 is no type: ignored */
   wipe();
@@ -1295,7 +1295,7 @@ static void t_bitmap(void)
   run(4000);
   dump("minidig_map");
   /* type 1 while the terminal stays on type 4 (bmp.most_tx 1, as the 6WB): the whole picture in one MOST High call */
-  CHECK(count(" t1 c05:0013000000008301") == 1 && count(" t1 c05:") == 1 && count(" b c05:") == 0 && count(" t0 c05:") == 0);
+  CHECK(count(" t2 c05:0013000000008301") == 1 && count(" t2 c05:") == 1 && count(" b c05:") == 0 && count(" t0 c05:") == 0);
   CHECK(count("00 batch ") >= 1); /* the frame and SetVisibility calls still in batches */
   CHECK(count("204:001001") == 1 && count("204:001301") == 1 && count("20e:00140013") == 1); /* frame 3 + 0x13 shown, swapped in */
   /* CHS_QUIRK_KOMBI_NAV: the cluster's navigation view selected first, E0/0 702 Set 04 00 (big-endian), once in this run */
@@ -1325,7 +1325,7 @@ static void t_bitmap(void)
     p.w = 356;
     CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_OK);
     run(3000);
-    CHECK(count("204:000100") == 1 && count(" t1 c05:") == 1);
+    CHECK(count("204:000100") == 1 && count(" t2 c05:") == 1);
     clear_log();
     gg = guid(CHS_MAN_TURN, CHS_DIR_LEFT, 150, "Ringstrasse", 2);
     show(CHS_DISPLAY_CLUSTER, &gg);
@@ -1347,7 +1347,7 @@ static void t_bitmap(void)
   p.w = 356;
   CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_OK);
   run(4000);
-  CHECK(count(" t1 c05:") == 1 && count("702:") == 0);
+  CHECK(count(" t2 c05:") == 1 && count("702:") == 0);
   close_be();
   wipe();
   set_pref("family", "mini-digital");
@@ -1366,7 +1366,7 @@ static void t_bitmap(void)
   p.w = 356;
   CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_OK);
   run(4000);
-  CHECK(count(" b c05:0013000000008301") == 1 && count(" t1 c05:") == 0 && count(" t0 c05:") == 0); /* in the batch, format 83 */
+  CHECK(count(" b c05:0013000000008301") == 1 && count(" t2 c05:") == 0 && count(" t0 c05:") == 0); /* in the batch, format 83 */
   close_be();
   /* ... and with the switch most_tx 1 (MOST High single): C05 calls of one block (56 KB of picture) at most, type 1 */
   wipe();
@@ -1380,12 +1380,12 @@ static void t_bitmap(void)
   CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_OK);
   run(8000);
   dump("minidig_map_t1");
-  CHECK(count(" t1 c05:0013000000008301") == 1 && count(" b c05:") == 0);
-  CHECK(count(" t1 c05:0013000000008301") == count(" t1 c05:")); /* the whole picture in one call (56 KB a call) */
+  CHECK(count(" t2 c05:0013000000008301") == 1 && count(" b c05:") == 0);
+  CHECK(count(" t2 c05:0013000000008301") == count(" t2 c05:")); /* the whole picture in one call (56 KB a call) */
   {
     const char *l = LOG;
     unsigned longest = 0;
-    while ((l = strstr(l, " t1 c05:")) != 0) {
+    while ((l = strstr(l, " t2 c05:")) != 0) {
       const char *e = strchr(l, '\n');
       unsigned n = (unsigned)((e ? e : l + strlen(l)) - (l + 8)) / 2;
       if (n > longest) longest = n;
@@ -1401,15 +1401,66 @@ static void t_bitmap(void)
   CHECK(open_be() == 0);
   run(500);
   clear_log();
-  p.x = -194;
-  p.y = -49;
-  p.w = 482;
-  p.h = 211;
+  p.x = -66;
+  p.y = -27;
+  p.w = 250;
+  p.h = 116;
   p.flags = CHS_BMP_EXTENDED;
   CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_OK);
   run(3000);
-  STUB(count("02 t1 c05:002cff3effcf8101") == 1 && count("02 t1 c05:") == 1); /* one call: was 13 of 2002 bytes */
-  CHECK(count("02 t1 c05:002cff3effcf8101") == 1); /* type 1, format 81, at (-194,-49) */
+  STUB(count("02 t2 c05:002cffbeffe58101") == 1 && count("02 t2 c05:") == 1); /* one call: was 13 of 2002 bytes */
+  CHECK(count("02 t2 c05:002cffbeffe58101") == 1); /* MOST High as type 2, format 81, at (-66,-27) */
+  /* bmp_swap (the 6WB's CHS_QUIRK_BMP_SWAP): no clear, the frame's texts emptied once, the frame and the surface shown */
+  CHECK(count("220:") == 0 && count("210:002901") == 1 && count("210:002a01") == 1 && count("210:002b01") == 1);
+  CHECK(count("204:002601\n02 t0 204:002c01") == 1 || count("02 b 204:002601\n02 b 204:002c01") == 1);
+  CHECK(count("20e:") == 0);
+  /* the next picture: into the hidden 0x2d; the frame again, 0x2c hidden, the two swapped, 0x2d shown; no texts, no clear */
+  clear_log();
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(3000);
+  CHECK(count("02 t2 c05:002dffbeffe58101") == 1 && count("c05:002c") == 0 && count("220:") == 0 && count("210:") == 0);
+  CHECK(count("204:002601") == 1 && count("204:002c00") == 1 && count("20e:002c002d") == 1 && count("204:002d01") == 1);
+  CHECK(strstr(LOG, "204:002601") < strstr(LOG, "204:002c00") && strstr(LOG, "204:002c00") < strstr(LOG, "20e:002c002d") &&
+        strstr(LOG, "20e:002c002d") < strstr(LOG, "204:002d01"));
+  /* and back into 0x2c */
+  clear_log();
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(3000);
+  CHECK(count("02 t2 c05:002cffbeffe58101") == 1 && count("204:002d00") == 1 && count("20e:002d002c") == 1 && count("204:002c01") == 1);
+  /* the clear: both surfaces emptied and hidden, then the frame */
+  clear_log();
+  B->clear(C, CHS_DISPLAY_HUD, CHS_AREA_MAP);
+  run(3000);
+  CHECK(count("220:002c") == 2 && count("220:002d") == 2 && count("204:002c00") == 2 && count("204:002d00") == 2 && count("204:002600") == 2); /* and once more 0.7 s later */
+  /* the next picture after the clear: 0x2c again, shown without a swap */
+  clear_log();
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(3000);
+  CHECK(count("c05:002c") == 1 && count("204:002c01") == 1 && count("20e:") == 0);
+  /* the box is the HUD's picture cells' 250 x 116 at (-66,-27) (issue #89, car): the F54's "Full HUD" place (-158, 0) and pictures past
+   * it are refused, the box itself and a picture inside it are taken */
+  p.x = -158, p.y = 0, p.w = 248, p.h = 116;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_E_TOO_BIG && lim.what == CHS_LIM_X);
+  p.x = -66, p.y = -28;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_E_TOO_BIG && lim.what == CHS_LIM_Y);
+  p.x = -66, p.y = -27, p.w = 252;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_E_TOO_BIG && lim.what == CHS_LIM_WIDTH);
+  p.x = -64, p.y = -27, p.w = 248, p.h = 116; /* right and bottom on the cell's edge (184, 89) */
+  run(1000);
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(3000);
+  p.w = 250, p.h = 116, p.x = -66, p.y = -27;
+  close_be();
+  /* switch bmp_swap 0: the 0.5.15 way, one surface, shown once with the other hidden by the swap */
+  wipe();
+  set_pref("family", "bmw-6wb");
+  set_pref("bmp_swap", "0");
+  cluster(0x0101, 0x0102);
+  CHECK(open_be() == 0);
+  run(500);
+  clear_log();
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(3000);
   CHECK(count("20e:002d002c") == 1 && count("204:002d00") == 0); /* 0.5.11: the swap hides the other slot, no 204 */
   close_be();
 }
@@ -1427,6 +1478,7 @@ static void delta_scene(uint32_t *px, unsigned w, unsigned h)
 
 static uint8_t g_delta_area = CHS_AREA_SIDE;
 static int g_delta_disp = CHS_DISPLAY_HUD;
+static int16_t g_delta_x, g_delta_y; /* the pictures' place: (-64,-27) on the 6WB HUD (its box 250 x 116 at (-66,-27), right and bottom on 0x2C's edge) */
 static int delta_send(const uint32_t *px, unsigned w, unsigned h)
 {
   struct chs_picture p;
@@ -1434,8 +1486,8 @@ static int delta_send(const uint32_t *px, unsigned w, unsigned h)
   int r;
   memset(&p, 0, sizeof p);
   p.argb = px;
-  p.x = 0;
-  p.y = 0;
+  p.x = g_delta_x;
+  p.y = g_delta_y;
   p.w = (uint16_t)w;
   p.h = (uint16_t)h;
   p.flags = CHS_BMP_EXTENDED;
@@ -1450,56 +1502,90 @@ static void t_bmp_delta(void)
   static uint32_t a[248 * 116], b[248 * 116];
   unsigned x, y;
   /* forced on: a "0" switch is not taken, the layer is sent all the same */
+  g_delta_x = -64, g_delta_y = -27;
   wipe();
   set_pref("family", "bmw-6wb");
+  set_pref("bmp_swap", "0"); /* the layers need one surface shown under the other: off on the 6WB since 0.5.16 */
   set_pref("bmp_delta", "0");
   cluster(0x0101, 0x0102);
   CHECK(open_be() == 0);
   run(500);
   delta_scene(a, 248, 116);
   CHECK(delta_send(a, 248, 116) == CHS_OK);
-  CHECK(count("t1 c05:002c") >= 1 && count("t1 c05:002d") == 0);
+  CHECK(count("t2 c05:002c") >= 1 && count("t2 c05:002d") == 0);
   memcpy(b, a, sizeof a);
   b[100] ^= 0x00ff0000u;
   CHECK(delta_send(b, 248, 116) == CHS_OK);
-  CHECK(count("t1 c05:002d") >= 1);
+  CHECK(count("t2 c05:002d") >= 1);
   close_be();
 
   wipe();
-  set_pref("family", "bmw-6wb"); /* on by default: layers up to 4 * 1006 bytes */
+  set_pref("family", "bmw-6wb");
+  set_pref("bmp_swap", "0"); /* the layers need one surface shown under the other: off on the 6WB since 0.5.16 */
+  set_pref("bmp_delta", "4024 1 0"); /* the default size, no timed base (each picture here takes 4 s) */
   cluster(0x0101, 0x0102);
   CHECK(open_be() == 0);
   run(500);
   delta_scene(a, 248, 116);
   CHECK(delta_send(a, 248, 116) == CHS_OK); /* the base: whole, first surface */
-  CHECK(count("t1 c05:002c") >= 1 && count("t1 c05:002d") == 0);
+  CHECK(count("t2 c05:002c") >= 1 && count("t2 c05:002d") == 0);
   memcpy(b, a, sizeof a);
   for (y = 50; y < 60; y++)
     for (x = 160; x < 180; x++) b[y * 248 + x] = 0xffffffffu; /* 20 x 10 pixels changed */
   CHECK(delta_send(b, 248, 116) == CHS_OK);
-  CHECK(count("t1 c05:002c") == 0 && count("t1 c05:002d00a00032") == 1); /* a layer at (160, 50), the box round the change */
+  CHECK(count("t2 c05:002c") == 0 && count("t2 c05:002d00600017") == 1); /* a layer at (160, 50) of the picture, (96, 23) of the cell: the box round the change */
   CHECK(count("204:002d01") == 1);                                    /* shown once */
   CHECK(c05_data_bytes() < 200);                                       /* a few bytes, not the 7 kB of a picture */
   CHECK(delta_send(b, 248, 116) == CHS_OK); /* the same again: the layer is replaced, not shown twice */
-  CHECK(count("t1 c05:002d00a00032") == 1 && count("204:002d01") == 0);
+  CHECK(count("t2 c05:002d00600017") == 1 && count("204:002d01") == 0);
   CHECK(delta_send(a, 248, 116) == CHS_OK); /* back to the base: the empty picture takes the layer away */
-  CHECK(count("t1 c05:002d") == 1 && count("t1 c05:002c") == 0 && c05_data_bytes() < 40);
+  CHECK(count("t2 c05:002d") == 1 && count("t2 c05:002c") == 0 && c05_data_bytes() < 40);
   /* a change that takes a drawn pixel away is a layer too: that pixel goes as opaque black (no light on a HUD) */
   memcpy(b, a, sizeof a);
   b[3 * 248 + 3] = 0;
   CHECK(delta_send(b, 248, 116) == CHS_OK);
-  CHECK(count("t1 c05:002c") == 0 && count("t1 c05:002d00030003") == 1);
+  CHECK(count("t2 c05:002c") == 0 && count("t2 c05:002dffc3ffe8") == 1);
   /* a layer is up, then a picture whose layer would be over 4 * 1006 bytes: whole again, and the layer goes after it */
   CHECK(delta_send(a, 248, 116) == CHS_OK);
   memcpy(b, a, sizeof a);
   for (y = 60; y < 70; y++)
     for (x = 100; x < 120; x++) b[y * 248 + x] = 0xff00ff00u;
   CHECK(delta_send(b, 248, 116) == CHS_OK);
-  CHECK(count("t1 c05:002d") == 1 && count("t1 c05:002c") == 0); /* a layer is up */
+  CHECK(count("t2 c05:002d") == 1 && count("t2 c05:002c") == 0); /* a layer is up */
   for (y = 0; y < 116; y++)
     for (x = 0; x < 248; x++) b[y * 248 + x] = 0xff000000u | (uint32_t)((x * 7 + y * 3) & 255) << 16 | (uint32_t)((x * y) & 255) << 8 | (uint32_t)(y & 255);
   CHECK(delta_send(b, 248, 116) == CHS_OK);
-  CHECK(count("t1 c05:002c") >= 1 && count("t1 c05:002d") == 1); /* the new base, then the empty layer picture */
+  /* the new base, no clear first; shown with its frame, the layer hidden by the same SwitchVisibility (0.5.16: was an empty picture) */
+  CHECK(count("t2 c05:002c") >= 1 && count("c05:002d") == 0 && count("220:") == 0);
+  CHECK(count("204:002601") == 1 && count("204:002c01") == 1 && count("20e:002d002c") == 1);
+  memcpy(a, b, sizeof a);
+  for (y = 60; y < 70; y++)
+    for (x = 100; x < 120; x++) b[y * 248 + x] = 0xff00ff00u;
+  CHECK(delta_send(b, 248, 116) == CHS_OK);
+  CHECK(count("t2 c05:002d") == 1 && count("204:002d01") == 1); /* the next layer shows the second surface again */
+  close_be();
+
+  /* the timed base (default 10 s): a whole picture again once the base is that old, shown with its frame */
+  wipe();
+  set_pref("family", "bmw-6wb");
+  set_pref("bmp_swap", "0");
+  cluster(0x0101, 0x0102);
+  CHECK(open_be() == 0);
+  run(500);
+  delta_scene(a, 248, 116);
+  CHECK(delta_send(a, 248, 116) == CHS_OK);
+  CHECK(count("t2 c05:002c") >= 1 && count("204:002601") == 1);
+  memcpy(b, a, sizeof a);
+  for (y = 50; y < 60; y++)
+    for (x = 160; x < 180; x++) b[y * 248 + x] = 0xffffffffu;
+  CHECK(delta_send(b, 248, 116) == CHS_OK); /* 4 s: a layer */
+  CHECK(count("t2 c05:002d") == 1 && count("t2 c05:002c") == 0);
+  b[0] ^= 0x00ff0000u;
+  CHECK(delta_send(b, 248, 116) == CHS_OK); /* 8 s: a layer */
+  CHECK(count("t2 c05:002d") == 1 && count("t2 c05:002c") == 0);
+  b[1] ^= 0x00ff0000u;
+  CHECK(delta_send(b, 248, 116) == CHS_OK); /* 12 s: whole, the new base */
+  CHECK(count("t2 c05:002c") >= 1 && count("c05:002d") == 0 && count("204:002601") == 1 && count("20e:002d002c") == 1);
   close_be();
 
   /* the map (video) is in by default, "4024 0" leaves it out */
@@ -1508,6 +1594,7 @@ static void t_bmp_delta(void)
     for (k = 0; k < 2; k++) {
       wipe();
       set_pref("family", "bmw-6wb");
+  set_pref("bmp_swap", "0"); /* the layers need one surface shown under the other: off on the 6WB since 0.5.16 */
       if (!k) set_pref("bmp_delta", "4024 0");
       cluster(0x0101, 0x0102);
       CHECK(open_be() == 0);
@@ -1518,10 +1605,11 @@ static void t_bmp_delta(void)
       for (y = 50; y < 60; y++)
         for (x = 160; x < 180; x++) b[y * 248 + x] = 0xffffffffu;
       CHECK(delta_send(b, 248, 116) == CHS_OK);
-      CHECK(k ? (count("t1 c05:002d") == 1 && count("t1 c05:002c") == 0) : (count("t1 c05:002c") >= 1 && count("t1 c05:002d") == 0));
+      CHECK(k ? (count("t2 c05:002d") == 1 && count("t2 c05:002c") == 0) : (count("t2 c05:002c") >= 1 && count("t2 c05:002d") == 0));
       close_be();
     }
   }
+  g_delta_x = g_delta_y = 0;
   g_delta_area = CHS_AREA_SIDE;
 }
 #endif
@@ -1938,7 +2026,7 @@ static void t_bar_bitmap(void)
   for (k = 0; k < 64 * 32; k++) px[k] = 0xff00ff00u;
   memset(&p, 0, sizeof p);
   p.argb = px, p.w = 64, p.h = 32;
-  p.x = -194, p.y = -49, p.flags = CHS_BMP_EXTENDED;
+  p.x = -66, p.y = -27, p.flags = CHS_BMP_EXTENDED;
   clear_log();
   k = (unsigned)B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim);
   if ((int)k != CHS_OK) printf("show_bitmap %d (limit %u)\n", (int)k, (unsigned)lim.what);
@@ -2199,8 +2287,8 @@ static void t_bitmap_mix(void)
   CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE, &p, &lim) == CHS_OK);
   run(3000);
   dump("bitmap mix");
-  CHECK(count("00 t1 c05:") >= 1 && count("00 t0 c05:") == 0);
-  CHECK(count("00 t0 220:") == 1 && count("00 t0 20e:") == 1 && count("00 t1 220:") == 0 && count("00 t1 20e:") == 0);
+  CHECK(count("00 t2 c05:") >= 1 && count("00 t0 c05:") == 0);
+  CHECK(count("00 t0 220:") == 1 && count("00 t0 20e:") == 1 && count("00 t2 220:") == 0 && count("00 t2 20e:") == 0);
   close_be();
 }
 
@@ -2495,7 +2583,7 @@ static void t_tx4_flush(void)
   dump("tx4flush");
   nb = count("00 batch ");
   CHECK(nb >= 1 && count("00 flush ") == nb);
-  CHECK(count(" t0 ") == 0 && count(" t1 ") == 0);
+  CHECK(count(" t0 ") == 0 && count(" t2 ") == 0);
   CHECK(get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '4');
   close_be();
   /* answers held back (the J5's late block): the next picture goes at once, not after 3 s; released, they decide type 4 */
@@ -2514,7 +2602,7 @@ static void t_tx4_flush(void)
   show(CHS_DISPLAY_CLUSTER, &g2); /* the first picture's answers still held */
   run(50);
   CHECK(count("00 batch ") > nb && count("00 b 21d:") == 2);
-  CHECK(count(" t1 ") == 0 && get_state("most_tx_00", b, sizeof b) < 0);
+  CHECK(count(" t2 ") == 0 && get_state("most_tx_00", b, sizeof b) < 0);
   fake_release(F);
   run(100);
   CHECK(get_state("most_tx_00", b, sizeof b) > 0 && b[0] == '4');
@@ -2528,7 +2616,7 @@ static void t_tx4_flush(void)
   CHECK(open_be() == 0);
   show(CHS_DISPLAY_CLUSTER, &g);
   run(7500);
-  CHECK(count(" t1 ") == 0 && bcount("no picture call answered in 8 s") == 0);
+  CHECK(count(" t2 ") == 0 && bcount("no picture call answered in 8 s") == 0);
   run(6000);
   CHECK(bcount("no picture call answered in 8 s") == 1);
   close_be();
@@ -2553,7 +2641,7 @@ static void t_tx4_flush(void)
   CHECK(open_be() == 0);
   show(CHS_DISPLAY_CLUSTER, &g);
   run(9000);
-  CHECK(bcount("answered in 8 s") == 0 && count(" t1 ") == 0 && count("00 flush ") == count("00 batch "));
+  CHECK(bcount("answered in 8 s") == 0 && count(" t2 ") == 0 && count("00 flush ") == count("00 batch "));
   close_be();
   /* batch_tx1: one block of type 1 per batch, no flush; the block of answers counts call by call */
   wipe();
