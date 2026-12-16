@@ -774,7 +774,21 @@ void draw_step(struct most_ctx *c, struct most_term *t)
     measure_start(c, t);
   measure_step(c, t);
   if (t->bs.active == 2 && term_idle(t) && !bmp_unanswered(c, t)) { /* the picture is out and answered: its figures for bitmap_probe */
+    uint32_t sent = (uint32_t)t->bs.segs + (t->bs.tail ? 1u : 0u);
     t->bs.active = 0;
+    /* The last segment (or a picture's only one) refused, busy after its retries, or, on a unit seen answering every segment, not
+     * answered: the unit has not drawn the picture (an earlier one lost is caught before the last goes, bmp_gate). Whole once more, at
+     * most twice for one picture with bmp_gate's restarts; a new picture replaces it. */
+    if (t->bs.taken >= sent) t->c05_each = 1;
+    if (!t->bs.taken && sent) t->c05_silent = 1; /* answered none: the next pictures' last segments do not wait */
+    if ((t->bs.lost || (t->c05_each && t->bs.taken < sent)) && t->bs.again < 2 && !t->bmp_redo && t->bs.area < CHS_AREAS &&
+        t->bmp_shown[t->bs.area]) {
+      most_log(c, 1, "most: 82/%02x picture: %u of %u segments taken%s: sent again", t->inst, (unsigned)t->bs.taken, (unsigned)sent,
+               t->bs.lost ? ", one refused or busy" : "");
+      t->bs.again++;
+      t->bmp_redo = (uint8_t)(t->bs.area + 1);
+      t->bmp_redo_lost = 1;
+    }
     t->bmp_calls = (uint16_t)t->bs.calls;
     t->bmp_ms = (uint16_t)(chs_since(now, t->bs.start_ms) > 65535 ? 65535 : chs_since(now, t->bs.start_ms));
     most_changed(c, CHS_CHG_PROBE);
@@ -1034,6 +1048,7 @@ int draw_bitmap(struct most_ctx *c, struct most_term *t, uint8_t area, const str
   seg = bmp_seg_bytes(c, t, b, &tx); /* the type it goes with: 2, or 4 in the batch; never 0 */
   if (!seg) return bmp_refused(c, t, "picture refused");
   t->bmp_clear_due = t->bmp_clear_again = 0; /* a new picture: no clear waits any more */
+  t->bmp_redo = 0;                           /* nor the last one sent again: this one replaces it */
   /* the box the picture has to sit in: nominal (as measured when the profile has none), or the extended one */
   box = b->nominal;
   if (!box.w && t->bmp_meas == 2) {
@@ -1077,9 +1092,22 @@ int draw_bitmap(struct most_ctx *c, struct most_term *t, uint8_t area, const str
   } else if (d16) {
     r = chs_c05_rle16px(c->scratch, p->w, p->h, out, max);
   } else {
-    r = fmt == 0x81 ? chs_c05_rle32x(p, most_bmp_colours(c, b, p), most_bmp_bits(c, b), out, max, c->scratch)
-                    : chs_c05_rle16x(p, most_bmp_colours(c, b, p),
-                                     (uint8_t)((c->prof->quirks & CHS_QUIRK_C05_BGR) != 0), out, max, c->scratch);
+    /* a picture over the unit's limit goes in fewer colours (a median cut of 64, then 32, 16, 8) rather than not at all: a busy map
+     * at 408 x 116 codes to over 64 KB in full colour, and the MINI F54 HUD keeps a picture's length in 16 bits (max_picture_bytes) */
+    static const uint8_t cuts[] = {64, 32, 16, 8};
+    uint8_t col = most_bmp_colours(c, b, p), col0 = col;
+    unsigned k = 0;
+    for (;;) {
+      r = fmt == 0x81 ? chs_c05_rle32x(p, col, most_bmp_bits(c, b), out, max, c->scratch)
+                      : chs_c05_rle16x(p, col, (uint8_t)((c->prof->quirks & CHS_QUIRK_C05_BGR) != 0), out, max, c->scratch);
+      if (r >= 0) break;
+      while (k < sizeof cuts && col && cuts[k] >= col) k++;
+      if (k >= sizeof cuts) break;
+      col = cuts[k++];
+    }
+    if (r > 0 && col != col0)
+      most_log(c, 1, "most: 82/%02x picture %ux%u over %u bytes: sent in %u colours (%d bytes)", t->inst, (unsigned)p->w, (unsigned)p->h,
+               (unsigned)max, (unsigned)col, r);
   }
   if (r < 0) return limit(lim, CHS_LIM_BYTES, (int32_t)max, -r);
   if (r == 0) return CHS_E_ARG;
@@ -1207,6 +1235,12 @@ void draw_bitmap_again(struct most_ctx *c, struct most_term *t, uint8_t area)
   t->bs.next = 0;
   t->bs.tail = 0;
   t->bs.show = 1;
+  t->bs.taken = 0;
+  t->bs.lost = 0;
+  if (t->bs.flags == 2) { /* bmp_swap: again into the surface not shown, then swapped (the one shown keeps its picture meanwhile) */
+    t->bs.surf = t->swap_up == t->names.jv[0] ? t->names.jv[1] : t->names.jv[0];
+    t->bs.other = t->bs.surf == t->names.jv[0] ? t->names.jv[1] : t->names.jv[0];
+  }
   t->bs.calls = t->bs.flags == 2 ? 0 : 1;
   t->bs.start_ms = most_now(c);
   t->bs.active = 1;
@@ -1216,8 +1250,54 @@ void draw_bitmap_again(struct most_ctx *c, struct most_term *t, uint8_t area)
   }
   t->bmp_shown[area] = 1;
   t->dirty = 1;
-  most_log(c, 1, "most: 82/%02x picture sent again on the new transmission type (%u segments)", t->inst, (unsigned)segs);
+  if (t->bmp_redo_lost)
+    most_log(c, 1, "most: 82/%02x picture sent again whole (%u segments): a segment of it was refused or not answered", t->inst, (unsigned)segs);
+  else
+    most_log(c, 1, "most: 82/%02x picture sent again on the new transmission type (%u segments)", t->inst, (unsigned)segs);
+  t->bmp_redo_lost = 0;
   draw_bitmap_feed(c, t);
+}
+
+/* Whether the picture's next call may go (bmp_gate in most_int.h): 1 yes, 0 not yet. A lost segment (refused, busy after its retries, or
+ * on a unit that answers every segment, not answered in time) starts the picture again from segment 1, at most twice; then it is given
+ * up and the unit keeps the picture it shows. The last segment of a picture of several waits for the answers to all before it. */
+static int bmp_gate(struct most_ctx *c, struct most_term *t)
+{
+  struct most_bmpstream *s = &t->bs;
+  uint32_t now = most_now(c), wait;
+  if (!s->lost) {
+    if (s->segs < 2 || s->next + 1 != s->segs) return 1; /* only the last segment waits */
+    if (s->taken >= s->next || t->c05_silent) {
+      s->gate_ms = 0;
+      return 1;
+    }
+    if (!term_idle(t)) { /* earlier segments still going out */
+      s->gate_ms = 0;
+      return 0;
+    }
+    if (!s->gate_ms) s->gate_ms = now ? now : 1;
+    wait = !t->c05_each ? MOST_C05_GATE_NEW_MS : s->tx == MOST_TX_TERM ? MOST_C05_GATE_BATCH_MS : MOST_C05_GATE_MS;
+    if (chs_since(now, s->gate_ms) < (int32_t)wait) return 0;
+    s->gate_ms = 0;
+    if (!t->c05_each) return 1; /* a unit not seen answering every segment: the last goes all the same */
+  }
+  term_drop_bitmaps(t); /* the rest of this round */
+  s->gate_ms = 0;
+  if (s->again >= 2) {
+    most_log(c, 0, "most: 82/%02x picture given up: a segment lost three times (%u of %u taken); the unit keeps the picture it shows",
+             t->inst, (unsigned)s->taken, (unsigned)s->next);
+    s->active = 0;
+    s->len = 0; /* nothing to send again either */
+    most_changed(c, CHS_CHG_PROBE);
+    return 0;
+  }
+  most_log(c, 1, "most: 82/%02x picture: a segment %s (%u of %u taken): again from segment 1, its last one not sent", t->inst,
+           s->lost ? "refused or busy" : "not answered", (unsigned)s->taken, (unsigned)s->next);
+  s->again++;
+  s->next = 0;
+  s->taken = 0;
+  s->lost = 0;
+  return 1;
 }
 
 /* the next C05 calls of the picture going out, a few at a time (the queue holds one picture's calls, not a whole 222-call MINI one) */
@@ -1226,9 +1306,13 @@ void draw_bitmap_feed(struct most_ctx *c, struct most_term *t)
   struct most_bmpstream *s = &t->bs;
   while (s->active == 1 && t->qn < 8 && s->next < s->segs + (s->tail ? 1 : 0)) {
     uint8_t h[10];
-    uint32_t off = (uint32_t)s->next * s->seg, n = s->len - off < s->seg ? s->len - off : s->seg;
-    int last = s->next + 1 == s->segs + (s->tail ? 1 : 0);
+    uint32_t off, n;
+    int last;
     uint8_t flags = (uint8_t)(CALL_BMP | (s->tx != MOST_TX_TERM ? CALL_SINGLE : 0));
+    if (s->next < s->segs && !bmp_gate(c, t)) return;
+    off = (uint32_t)s->next * s->seg;
+    n = s->len - off < s->seg ? s->len - off : s->seg;
+    last = s->next + 1 == s->segs + (s->tail ? 1 : 0);
     if (s->next >= s->segs) { /* bmp_delta: the empty picture that takes the layer away after a new base */
       be16(h, t->names.jv[1]);
       be16(h + 2, (uint16_t)s->x);

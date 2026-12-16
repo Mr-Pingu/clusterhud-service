@@ -74,6 +74,12 @@ enum {
 #define MOST_SEND_REFUSED (-2)
 enum { C05H_UNTRIED = 0, C05H_OK = 1, C05H_FAILED = 2 }; /* most_term.c05_high: MOST High (type 2) and pictures on this terminal */
 #define MOST_C05_PROBE_MS 3000 /* the first picture on type 2 of a terminal on type 0: no answer in this long = type 2 does not carry them */
+/* bmp_gate: how long a picture's last segment waits, once the earlier ones are out, for their answers: on a unit seen answering every
+ * segment (then a missing answer is a lost segment: the picture again from segment 1; in a type 4 batch the answers may come seconds
+ * late), and on a unit not known yet (then the last segment goes all the same) */
+#define MOST_C05_GATE_MS 3000
+#define MOST_C05_GATE_BATCH_MS 10000
+#define MOST_C05_GATE_NEW_MS 1500
 
 /* ---- the link: DSI on the unit, UDP to HMIEmu on the computer, scripted in tests ---------------------------------------- */
 
@@ -175,6 +181,14 @@ struct most_bmpstream {
   int16_t x, y;
   uint32_t len, seg, start_ms, calls;
   uint8_t *buf;
+  /* the unit's answers to this picture's C05 calls: taken (ResultAck), and whether one was refused, or still busy after its retries.
+   * The unit draws a picture at its last segment from what it holds, a hole too, and its decoder reads on across the hole (MINI F54 HUD,
+   * HMIEmu: the rows after it wrong, then the HUD's application stopped). So the last segment waits until every earlier one is taken
+   * (bmp_gate, since gate_ms); a lost one starts the picture again from segment 1, which clears what the unit holds. `again`: restarts
+   * and resends of this picture so far (2 at most). */
+  uint16_t taken;
+  uint8_t lost, again;
+  uint32_t gate_ms;
 };
 
 struct most_term {
@@ -237,7 +251,10 @@ struct most_term {
   uint8_t layer_shown;              /* dev switch bmp_layer: the second picture surface is shown over the first */
   uint16_t swap_up;                 /* bmp_swap: the surface whose picture is shown, 0 none */
   uint8_t swap_texts;               /* bmp_swap: the frame's own texts emptied since the terminal was last forgotten */
-  uint8_t bmp_redo;                 /* area + 1 of a picture to send again (after a transmission-type fallback) */
+  uint8_t bmp_redo;                 /* area + 1 of a picture to send again (after a transmission-type fallback, or a segment lost) */
+  uint8_t bmp_redo_lost;            /* that resend is for a lost segment (the log says which) */
+  uint8_t c05_each;                 /* this unit answered every C05 call of a picture: one left unanswered later counts as lost */
+  uint8_t c05_silent;               /* it answered none of a picture's C05 calls: its last segment does not wait for answers */
 
   /* texts: coding fallback (1.3.9 #26), Hangul (1.3.11 #27), the navigation's text handles (1.5.0 #28) */
   int8_t enc_step, enc_fixed;
@@ -380,6 +397,8 @@ int term_call_ext(struct most_ctx *c, struct most_term *t, uint16_t fkt, const u
                   uint32_t ext_n, uint8_t tx, uint8_t flags);
 void term_end_group(struct most_term *t);
 void term_drop_queue(struct most_term *t);
+unsigned term_drop_bitmaps(struct most_term *t);
+void term_bmp_answer(struct most_term *t, const struct most_rx *rx);
 void term_pump(struct most_ctx *c, struct most_term *t);
 /* ms until term_pump may send the next single call (call_wait), -1 when nothing waits on the time */
 int term_wait_left(struct most_ctx *c, struct most_term *t);

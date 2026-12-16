@@ -69,6 +69,7 @@ const struct chs_profile chs_profile_mini_f5x_hud = {
             .nominal = { 0, 0, 250, 116 }, /* Bitmap nominal box 250x116 at 0,0 */
             .x_min = -158,                     /* Bitmap origin range: x down to -158 */
             .max_segment_bytes = 438,          /* Segment bytes: 438 per call on the control channel */
+            .max_picture_bytes = 65535,        /* Picture bytes: 65,535 compressed (the unit keeps the length in 16 bits) */
           },
         },
         [CHS_AREA_MAP] = {
@@ -87,6 +88,7 @@ const struct chs_profile chs_profile_mini_f5x_hud = {
             .extended = { -158, 0, 410, 119 }, /* Bitmap extended box: about 410x119 visible at x = -158, y = 0 */
             .extended_covers = CHS_PROFILE_AREA_BIT(CHS_AREA_GUIDANCE), /* Extended covers GUIDANCE */
             .max_segment_bytes = 438,          /* Segment bytes: 438 per call on the control channel */
+            .max_picture_bytes = 65535,        /* Picture bytes: 65,535 compressed (the unit keeps the length in 16 bits) */
           },
         },
       },

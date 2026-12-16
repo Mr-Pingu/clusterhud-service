@@ -291,6 +291,39 @@ void term_drop_queue(struct most_term *t)
   t->qn = (uint16_t)keep;
 }
 
+/* the picture's C05 calls still queued (not the one on the wire): bmp_gate starts the picture again; returns how many went */
+unsigned term_drop_bitmaps(struct most_term *t)
+{
+  unsigned keep = t->inf.kind == INF_SINGLE && t->qn ? 1u : 0u, i, j = keep, gone = 0;
+  for (i = keep; i < t->qn; i++) {
+    struct most_call *k = q_at(t, i);
+    if (k->fkt == F_BITMAP && (k->flags & CALL_BMP)) {
+      if (t->bmp_out) t->bmp_out--;
+      gone++;
+      continue;
+    }
+    if (j != i) memcpy(q_at(t, j), k, sizeof *k);
+    j++;
+  }
+  t->qn = (uint16_t)j;
+  return gone;
+}
+
+/* an answer to one of our C05 calls, for the picture going out: taken, or refused (busy is retried in term_pump) */
+void term_bmp_answer(struct most_term *t, const struct most_rx *rx)
+{
+  uint8_t code = rx->n >= 3 ? rx->d[2] : rx->n >= 1 ? rx->d[0] : 0;
+  if (!t->bs.active) return;
+  if (rx->op == MOST_OP_RESULTACK) {
+    /* the units answer `handle u16, 00, segment number`: only the answer to the next segment counts, so a late answer of a round given
+     * up (the picture started again from segment 1) cannot let the last segment go early; an answer without the number counts */
+    if ((rx->n < 4 || t->bs.taken >= t->bs.segs || rx->d[3] == (uint8_t)(t->bs.taken + 1)) && t->bs.taken < 0xFFFF) t->bs.taken++;
+    t->c05_silent = 0;
+  } else if (code != MOST_ERR_BUSY) {
+    t->bs.lost = 1; /* refused: that segment is not in the unit */
+  }
+}
+
 int term_idle(const struct most_term *t)
 {
   return t->qn == 0 && t->inf.kind == INF_NONE;
@@ -665,6 +698,7 @@ void term_pump(struct most_ctx *c, struct most_term *t)
       if (f->answered || chs_since(now, f->sent_ms) >= pace ||
           (c->pref_b2b && f->fkt == F_REMOVEALL && t->qn >= 2 && q_at(t, 1)->fkt == F_BITMAP)) {
         /* bmp_b2b: the clear's answer is not waited for (it comes while the picture is on its way and is ignored) */
+        if (f->fkt == F_BITMAP && f->answered && (f->busy || f->err) && t->bs.active) t->bs.lost = 1; /* busy after 5 tries, or refused */
         f->kind = INF_NONE;
         pop(t);
         continue;
@@ -823,8 +857,10 @@ static void observe(struct most_ctx *c, const struct most_rx *rx, int direct)
   if (rx->fb != MOST_FB_HUD) return;
   t = term_of_inst(c, rx->inst);
   if (!t) return;
-  if (direct && rx->fkt == F_BITMAP && rx->src != self && t->bmp_out && (rx->op == MOST_OP_RESULTACK || rx->op == MOST_OP_ERRORACK || rx->op == MOST_OP_ERROR))
-    t->bmp_out--; /* the answer to one C05 call */
+  if (direct && rx->fkt == F_BITMAP && rx->src != self && (rx->op == MOST_OP_RESULTACK || rx->op == MOST_OP_ERRORACK || rx->op == MOST_OP_ERROR)) {
+    if (t->bmp_out) t->bmp_out--; /* the answer to one C05 call */
+    term_bmp_answer(t, rx);
+  }
   if (c->link->batch_tx1 && direct && rx->dst == self && rx->src != self && rx->fkt == F_BATCH && rx->n >= 2 &&
       rx->op != MOST_OP_ERRORACK &&
       rx->op != MOST_OP_ERROR) {
@@ -840,7 +876,10 @@ static void observe(struct most_ctx *c, const struct most_rx *rx, int direct)
       a.d = r + 4;
       a.n = rn;
       a.full = rn;
-      if (a.op == MOST_OP_RESULTACK || a.op == MOST_OP_ERRORACK || a.op == MOST_OP_ERROR) on_answer(c, t, &a);
+      if (a.op == MOST_OP_RESULTACK || a.op == MOST_OP_ERRORACK || a.op == MOST_OP_ERROR) {
+        on_answer(c, t, &a);
+        if (a.fkt == F_BITMAP) term_bmp_answer(t, &a);
+      }
       r += 4 + rn;
     }
     return;

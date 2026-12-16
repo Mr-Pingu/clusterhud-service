@@ -1452,6 +1452,20 @@ static void t_bitmap(void)
   CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_OK);
   run(3000);
   p.w = 250, p.h = 116, p.x = -66, p.y = -27;
+  /* 0.5.17: a one-segment picture the HUD refused was shown as it was (0x2c swapped in: the unit had not drawn it): it goes again into
+   * the surface not shown (0x2d) and is swapped in (a picture of several segments starts again from segment 1 before its last one
+   * instead: t_bitmap_lost) */
+  run(2000);
+  F->refuse_fkt = 0xC05;
+  F->refuse_n = 1;
+  clear_log();
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(6000);
+  CHECK(count("02 t2 c05:002cffbeffe58101") == 1 && count("02 t2 c05:002dffbeffe58101") == 1);
+  CHECK(strstr(LOG, "c05:002c") < strstr(LOG, "20e:002d002c") && strstr(LOG, "20e:002d002c") < strstr(LOG, "c05:002d") &&
+        strstr(LOG, "c05:002d") < strstr(LOG, "20e:002c002d"));
+  CHECK(bcount("sent again whole") == 1);
+  F->refuse_n = 0;
   close_be();
   /* switch bmp_swap 0: the 0.5.15 way, one surface, shown once with the other hidden by the swap */
   wipe();
@@ -1817,6 +1831,172 @@ static void t_bitmap_seg_max(void)
   /* below the smallest limit: refused, the rule stays */
   seg_max_run("63", &l1, &n1, &s1);
   CHECK(s1 == 2002 && l1 == l0);
+}
+
+/* C05 calls with segment k of n (the header's bytes 7 and 8: "c05:" + 14 hex digits, then kk nn) */
+static unsigned c05_segment(unsigned k)
+{
+  const char *q = LOG;
+  unsigned n = 0, a;
+  while ((q = strstr(q, " c05:")) != 0) {
+    q += 5;
+    if (strlen(q) >= 18 && sscanf(q + 14, "%2x", &a) == 1 && a == k) n++;
+  }
+  return n;
+}
+
+#ifdef MOST_REAL_RENDER
+/* the MINI F5x HUD Full HUD picture, 408 x 116 at x -158 */
+static int cap16_show(unsigned seed)
+{
+  struct chs_picture p;
+  struct chs_limit lim;
+  unsigned x, y;
+  memset(&p, 0, sizeof p);
+  p.argb = g_pix;
+  p.x = -158;
+  p.w = 408;
+  p.h = 116;
+  p.flags = CHS_BMP_EXTENDED;
+  /* 40 bands of a colour each, every pixel a step of blue (bit 3) up or down: about 160 colours, no two neighbours alike */
+  for (y = 0; y < p.h; y++)
+    for (x = 0; x < p.w; x++)
+      g_pix[y * p.w + x] = 0xff000000u | (uint32_t)((x / 11) * 6) << 16 | (uint32_t)((y / 30) * 60 + seed) << 8 |
+                           (uint32_t)(0x40 + ((x + y) & 3) * 8);
+  clear_log();
+  return B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim);
+}
+#endif
+
+static void f54_open_tx(const char *tx)
+{
+  wipe();
+  set_pref("family", "mini-f5x-hud");
+  set_pref("most_tx", tx);
+  set_pref("bmp_seg", "2000"); /* segments the fake logs whole */
+  cluster(0x0101, 0);
+  fake_size(F, 0x13, 250, 116);
+  CHECK(open_be() == 0);
+  run(200);
+}
+
+static void f54_open(void)
+{
+  f54_open_tx("0");
+}
+
+/* 0.5.17: the MINI F5x HUD keeps a picture's length in 16 bits and decodes only that many bytes (HMIEmu, unit 010_002_000): a picture
+ * over 65,535 bytes goes in fewer colours, never whole over the limit */
+static void t_bitmap_cap16(void)
+{
+#ifdef MOST_REAL_RENDER
+  static uint8_t out[408 * 116 * 2 + 600], scr[408 * 116 * 2];
+  struct chs_picture p;
+  int full;
+  unsigned n;
+  f54_open();
+  CHECK(cap16_show(0) == CHS_OK);
+  memset(&p, 0, sizeof p);
+  p.argb = g_pix;
+  p.w = 408;
+  p.h = 116;
+  full = chs_c05_rle16x(&p, 0, 0, out, sizeof out, scr);
+  run(8000);
+  CHECK(B->busy(C, CHS_DISPLAY_HUD, CHS_AREA_MAP) == 0);
+  n = c05_data_bytes();
+  if (full <= 65535 || n > 65535 || !n) fprintf(stderr, "cap16: full colour %d bytes, sent %u\n", full, n);
+  CHECK(full > 65535 && n > 0 && n <= 65535);
+  close_be();
+#endif
+}
+
+/* 0.5.17: a picture with a segment the unit refused (or answered busy after every retry) went with a hole: the unit draws at the last
+ * segment from what it holds, and the F54's decoder reads on across the hole (HMIEmu: the rows after it wrong, then the HUD's application
+ * stopped). The last segment now waits for the answers to every earlier one; a lost one starts the picture again from segment 1 (twice at
+ * most, then it is given up without its last segment); a unit that leaves its pictures unanswered is not waited for after its first */
+static void t_bitmap_lost(void)
+{
+  struct chs_picture p;
+  struct chs_limit lim;
+  unsigned segs, x, y;
+  memset(&p, 0, sizeof p);
+  p.argb = g_pix;
+  p.w = 248;
+  p.h = 116;
+  for (y = 0; y < 116; y++)
+    for (x = 0; x < 248; x++) g_pix[y * 248 + x] = 0xff000000u | ((x / 2) * 0x0b1d2fu ^ y * 0x070b0du);
+  /* answered in full: once, its last segment after the answers to all before it */
+  f54_open();
+  clear_log();
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(6000);
+  segs = count(" c05:");
+  CHECK(segs > 2 && c05_segment(1) == 1 && c05_segment(segs) == 1);
+  /* its first segment refused: the picture again from segment 1 before its last one went, which then goes once */
+  F->refuse_fkt = 0xC05;
+  F->refuse_n = 1;
+  clear_log();
+  g_pix[0] ^= 0x00ffffffu;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(6000);
+  CHECK(B->busy(C, CHS_DISPLAY_HUD, CHS_AREA_MAP) == 0);
+  if (c05_segment(1) != 2 || c05_segment(segs) != 1) fprintf(stderr, "lost: %u calls of %u, %u first, %u last segments\n", count(" c05:"), segs, c05_segment(1), c05_segment(segs));
+  CHECK(c05_segment(1) == 2 && c05_segment(segs) == 1 && count(" c05:") < 2 * segs);
+  CHECK(bcount("again from segment 1") == 1 && bcount("sent again whole") == 0);
+  /* every one refused: three rounds, none with its last segment, then given up */
+  F->refuse_n = 0xFF;
+  clear_log();
+  g_pix[0] ^= 0x00ffffffu;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(12000);
+  CHECK(c05_segment(1) == 3 && c05_segment(segs) == 0 && bcount("picture given up") == 1);
+  CHECK(B->busy(C, CHS_DISPLAY_HUD, CHS_AREA_MAP) == 0);
+  F->refuse_n = 0;
+  /* answers held back: the last segment waits for them (3 s on a unit seen answering every segment), then the picture goes again */
+  clear_log();
+  F->silent_c05 = 1;
+  g_pix[0] ^= 0x00ffffffu;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(2000);
+  CHECK(c05_segment(segs) == 0);
+  F->silent_c05 = 0;
+  run(8000);
+  CHECK(c05_segment(1) == 2 && c05_segment(segs) == 1 && bcount("not answered") == 1);
+  /* an answer that is not the next segment's (a late one of a round given up) does not count: the last segment still waits */
+  clear_log();
+  F->silent_c05 = 1;
+  g_pix[0] ^= 0x00ffffffu;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(segs * 100 + 200);
+  {
+    uint8_t a[4] = { 0, 0x13, 0, 7 };
+    unsigned k;
+    for (k = 0; k < segs; k++) fake_push(F, F->link.host_of[0], F->link.self, MOST_FB_HUD, 0, 0xC05, MOST_OP_RESULTACK, 1, a, 4);
+  }
+  run(1000);
+  CHECK(c05_segment(segs) == 0);
+  F->silent_c05 = 0;
+  run(8000);
+  CHECK(c05_segment(1) == 2 && c05_segment(segs) == 1);
+  close_be();
+  /* a unit that leaves its pictures unanswered: the first picture's last segment waits 1.5 s and goes; the next ones do not wait (on
+   * type 2 from the start: on type 0 the first picture on type 2 is on probation, and unanswered it ends the pictures) */
+  f54_open_tx("2");
+  F->silent_c05 = 1;
+  clear_log();
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(1000);
+  CHECK(c05_segment(segs) == 0);
+  run(5000);
+  CHECK(c05_segment(1) == 1 && c05_segment(segs) == 1);
+  clear_log();
+  g_pix[0] ^= 0x00ffffffu;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(segs * 100 + 400); /* 100 ms a segment unanswered (the pacing), no wait before the last */
+  if (c05_segment(1) != 1 || c05_segment(segs) != 1) fprintf(stderr, "silent: %u segments, %u first, %u last\n", segs, c05_segment(1), c05_segment(segs));
+  CHECK(c05_segment(1) == 1 && c05_segment(segs) == 1);
+  F->silent_c05 = 0;
+  close_be();
 }
 
 static void t_tones(void)
@@ -3110,6 +3290,8 @@ int main(void)
   T(t_bitmap);
   T(t_bitmap_seg_max);
   T(t_bitmap_colours);
+  T(t_bitmap_cap16);
+  T(t_bitmap_lost);
   T(t_tones);
   T(t_limits);
   T(t_bar);

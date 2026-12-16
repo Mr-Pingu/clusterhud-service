@@ -142,6 +142,14 @@ static void answer(struct fake *f, uint8_t inst, uint16_t fkt, const uint8_t *d,
     fake_push(f, host, self, MOST_FB_HUD, inst, fkt, MOST_OP_RESULTACK, 1, a, k);
     return;
   }
+  if (fkt == 0xC05 && n >= 8) { /* as the units answer a picture's segment: handle, 00, segment number */
+    a[0] = d[0];
+    a[1] = d[1];
+    a[2] = 0;
+    a[3] = d[7];
+    fake_push(f, host, self, MOST_FB_HUD, inst, fkt, MOST_OP_RESULTACK, 1, a, 4);
+    return;
+  }
   fake_push(f, host, self, MOST_FB_HUD, inst, fkt, MOST_OP_RESULTACK, 1, d, n > 8 ? 8 : n);
 }
 
