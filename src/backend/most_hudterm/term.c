@@ -83,6 +83,11 @@ static void slot_name(char *o, const char *base, uint8_t inst)
 
 /* ---- set-up ------------------------------------------------------------------------------------------------------------- */
 
+int term_is_6wb_hud(const struct most_ctx *c, const struct most_term *t)
+{
+  return c->set6wb && t->inst == 2;
+}
+
 void term_init(struct most_ctx *c, struct most_term *t, uint8_t slot)
 {
   struct most_call *q = t->q;
@@ -199,14 +204,44 @@ void term_load_state(struct most_ctx *c, struct most_term *t)
  * answered on it decides it, then the mix starts); with the switch most_tx it mixes at once. */
 uint8_t term_call_tx(const struct most_ctx *c, const struct most_term *t, uint8_t tx, uint8_t flags)
 {
+  tx = term_pic_tx(c, t, tx);
   if (!MOST_TX_HIGH(tx) || !c->tx_mix || (flags & CALL_BMP)) return tx;
+  if (c->tx_mix != 2 && term_pics_up(c, t)) return tx; /* a picture up: every call with it, on its channel (0.5.19) */
   if (c->pref_tx < 0 && t->tx_state != TXS_OK) return tx;
   if (c->prof && (c->prof->quirks & CHS_QUIRK_NO_TX0)) return tx;
   return 0;
 }
 
+/* A C05 picture on this terminal: on show, going out, sent and not answered yet, or cleared less than 1.5 s ago (its clear, the same
+ * clear again 0.7 s later and what is drawn after it go on the pictures' channel too). */
+int term_pics_up(const struct most_ctx *c, const struct most_term *t)
+{
+  unsigned a;
+  if (!t) return 0;
+  if (t->bs.active || t->bmp_out || t->layer_shown) return 1;
+  for (a = 0; a < CHS_AREAS; a++)
+    if (t->bmp_shown[a]) return 1;
+  return c && t->bmp_clear_ms && chs_since(most_now((struct most_ctx *)c), t->bmp_clear_ms) < 1500;
+}
+
+/* The type of any call while a picture is up (0.5.19): the picture's own (term_c05_tx: type 2, or 4 where the pictures go in type 4
+ * batches), never type 0. The control channel and MOST High are two queues in the unit: a frame shown or a surface swapped on type 0
+ * could overtake the picture's last segment on type 2 (the MINI F54 HUD showed the empty surface, and what lay under it, the old
+ * arrow and distance, for a moment), and a buffer swap could go before its picture. With every call on one channel they keep their
+ * order. Not while type 2 is known not to carry this terminal's pictures (then none goes), and not with the switch most_mix 2 (as up
+ * to 0.5.18: the small calls on type 0 beside the pictures). */
+uint8_t term_pic_tx(const struct most_ctx *c, const struct most_term *t, uint8_t tx)
+{
+  int x;
+  if (!t || (c && c->tx_mix == 2) || !term_pics_up(c, t)) return tx;
+  if (t->bs.tx && t->bs.tx != MOST_TX_TERM) return t->bs.tx; /* the type the last picture's segments went with (single calls) */
+  x = term_c05_tx(t, tx);
+  return x < 0 ? tx : (uint8_t)x;
+}
+
 uint8_t term_tx(const struct most_ctx *c, const struct most_term *t)
 {
+  if (c->pref_tx == 0 && c->prof && (c->prof->quirks & CHS_QUIRK_NO_TX0)) return t->tx; /* most_tx 0 on a family that refuses it */
   if (c->pref_tx >= 0) return (uint8_t)c->pref_tx;
   return t->tx;
 }
@@ -236,6 +271,19 @@ int most_send(struct most_ctx *c, uint16_t dst, uint8_t fb, uint8_t inst, uint16
       return MOST_SEND_REFUSED;
     }
     *tx = (uint8_t)x;
+  }
+  if (*tx == 0 && c->prof && (c->prof->quirks & CHS_QUIRK_NO_TX0)) {
+    /* A family that refuses type 0 (MINI digital) gets nothing as type 0, whatever the caller asked (the KombiSelection Set and the
+     * HUDSelection Get were fixed type 0 up to 0.5.18, the switch most_tx 0 too): the terminal's type, or the pictures' while one is
+     * up. KOMBI messages go with the terminal the call is for (instance 0's). */
+    struct most_term *tt = term_of_inst(c, fb == MOST_FB_HUD ? inst : 0);
+    uint8_t to = tt && tt->tx ? tt->tx : 4;
+    to = term_pic_tx(c, tt, to);
+    if (!c->no_tx0_said) {
+      c->no_tx0_said = 1;
+      most_log(c, 1, "most: %02x/%02x fkt %03x asked as type 0: sent as type %u (this family refuses type 0)", fb, inst, fkt, to);
+    }
+    *tx = to ? to : 4;
   }
   return c->link->send(c->link, dst, fb, inst, fkt, op, d, n, *tx);
 }
@@ -347,6 +395,17 @@ static unsigned note_sent(struct most_ctx *c, const struct most_term *t, const s
   c->recent[k].h = h;
   c->recent[k].t = most_now(c) | 1u;
   c->recent_n++;
+  if (call->fkt == F_SETTEXT && c->mini) {
+    /* mini-f5x-hud (a MINI build's car finding): a busy cluster sent its copy of the answer to one of our texts to the BMW
+     * navigation up to 5 s later, so it looked like another client's text over ours: our last 24 texts are known for 60 s */
+    unsigned j = c->txt_recent_n % 24u;
+    c->txt_recent[j].dst = t->host;
+    c->txt_recent[j].inst = t->inst;
+    c->txt_recent[j].n = (uint16_t)(call->n + call->ext_n);
+    c->txt_recent[j].h = h;
+    c->txt_recent[j].t = most_now(c) | 1u;
+    c->txt_recent_n++;
+  }
   return k;
 }
 
@@ -384,10 +443,16 @@ static int is_ours(struct most_ctx *c, const struct most_term *t, const struct m
     if (c->recent[i].t && c->recent[i].dst == host && c->recent[i].inst == rx->inst &&
         c->recent[i].fkt == rx->fkt && c->recent[i].n == rx->full && c->recent[i].h == rx->hash &&
         chs_since(now, c->recent[i].t) < 5000) {
-      if (direct && rx->op <= 8 && rx->fkt == F_SETVIS && rx->n == 3 && (uint16_t)(rx->d[0] << 8 | rx->d[1]) == t->map.frame)
-        c->recent[i].t = 0;
+      if (direct && rx->op <= 8 && ((rx->fkt == F_SETVIS && rx->n == 3 && (uint16_t)(rx->d[0] << 8 | rx->d[1]) == t->map.frame) ||
+                                    rx->fkt == F_SCREEN))
+        c->recent[i].t = 0; /* the C07 too: BMW's warning sends the very same C07, and its own must count as another client's */
       return 1;
     }
+  if (rx->fkt == F_SETTEXT && c->mini)
+    for (i = 0; i < 24; i++)
+      if (c->txt_recent[i].t && c->txt_recent[i].dst == host && c->txt_recent[i].inst == rx->inst && c->txt_recent[i].n == rx->full &&
+          c->txt_recent[i].h == rx->hash && chs_since(now, c->txt_recent[i].t) < 60000)
+        return 1;
   return 0;
 }
 
@@ -477,7 +542,7 @@ static void kombi_nav(struct most_ctx *c, struct most_term *t, uint32_t now)
   if (!t->knav_ms) most_log(c, 0, "most: %04x: the cluster's navigation view selected (E0/0 702 Set 0400) before our pictures", t->host);
   t->knav_ms = now | 1u;
   {
-    uint8_t tx = 0;
+    uint8_t tx = term_pic_tx(c, t, term_tx(c, t)); /* never type 0: the families with this quirk refuse it (most_send) */
     most_send(c, t->host, MOST_FB_KOMBI, 0, F_KOMBISEL, MOST_OP_SET, nav, 2, &tx);
   }
 }
@@ -687,7 +752,8 @@ void term_pump(struct most_ctx *c, struct most_term *t)
         if (f->answered) {
           f->c05_probe = 0;
           t->c05_high = C05H_OK;
-          most_log(c, 1, "most: 82/%02x: pictures go as type 2 (the small calls on type %u)", t->inst, term_tx(c, t));
+          most_log(c, 1, "most: 82/%02x: pictures go as type 2 (the small calls on type %u, on type 2 while a picture is up)", t->inst,
+                   term_tx(c, t));
         } else if (chs_since(now, f->sent_ms) >= MOST_C05_PROBE_MS) {
           c05_failed(c, t, "the first picture call on type 2 not answered in 3 s");
           return;
@@ -749,7 +815,7 @@ void term_pump(struct most_ctx *c, struct most_term *t)
     kombi_nav(c, t, now);
     {
       struct most_call *k = q_at(t, 0);
-      uint8_t tx = k->tx == MOST_TX_TERM ? term_call_tx(c, t, term_tx(c, t), k->flags) : k->tx;
+      uint8_t tx = k->tx == MOST_TX_TERM ? term_call_tx(c, t, term_tx(c, t), k->flags) : term_pic_tx(c, t, k->tx);
       if (tx == 4 && k->tx == MOST_TX_TERM && !(k->flags & CALL_SINGLE) && k->n + k->ext_n <= MOST_REC_MAX) {
         send_batch(c, t);
         return; /* one batch at a time, its answers pace the next */
@@ -854,6 +920,12 @@ static void observe(struct most_ctx *c, const struct most_rx *rx, int direct)
     }
     return;
   }
+  /* the BMW navigation's GPS to the HMI (Vehicle 52/00 C17 status, about once a second; seen in one F33 LCI): the distance driven,
+   * for the end of a speed camera warning on the 6WB's HUD (factory.c) */
+  if (rx->fb == 0x52 && rx->inst == 0 && rx->fkt == 0xC17 && rx->op == MOST_OP_STATUS) {
+    if (c->set6wb) factory_on_gps(c, rx->d, rx->n);
+    return;
+  }
   if (rx->fb != MOST_FB_HUD) return;
   t = term_of_inst(c, rx->inst);
   if (!t) return;
@@ -888,8 +960,14 @@ static void observe(struct most_ctx *c, const struct most_rx *rx, int direct)
       (rx->op == MOST_OP_RESULTACK || rx->op == MOST_OP_ERRORACK || rx->op == MOST_OP_ERROR))
     on_answer(c, t, rx);
   /* HUDSelection status, to whoever asked (hud-cc-recover) */
-  if (rx->fkt == F_HUDSEL && rx->op == MOST_OP_STATUS && rx->src != self && rx->n >= 2)
-    factory_on_hudsel(c, t, (uint16_t)(rx->d[0] << 8 | rx->d[1]));
+  if (rx->fkt == F_HUDSEL && rx->op == MOST_OP_STATUS && rx->src != self && rx->n >= 2) {
+    /* bmw-6wb: on 82/00 the first byte's bit 0x40 is the HUD's own on / off button (3c78 off, 7c78 on; it changed with nothing
+     * else, seen in one F33 LCI), not the MINI's guidance bit: the cluster is never held for it */
+    if (c->set6wb && t->slot == 0)
+      factory_on_hud_button(c, rx->d[0]);
+    else
+      factory_on_hudsel(c, t, (uint16_t)(rx->d[0] << 8 | rx->d[1]));
+  }
   /* the navigation's set-up answers (the cluster's ResultAck to another client: we create nothing), per terminal */
   if (rx->op == MOST_OP_RESULTACK && rx->src != self && rx->dst != self && rx->normal &&
       (rx->fkt == F_CREATE || rx->fkt == F_FRAMEADD)) {

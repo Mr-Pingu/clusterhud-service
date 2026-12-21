@@ -6,6 +6,7 @@
  */
 #include "svc.h"
 #include "../render/render.h"
+#include "compose.h"
 
 /* What is on screen in one display/area, as far as the core knows. */
 struct area_st {
@@ -18,7 +19,9 @@ struct area_st {
   uint8_t  vdeg;            /* the stream is shown as paced bitmaps (on back end vbe) instead of passed to a sink */
   uint8_t  vrefused;        /* the stream was refused (no decoder): every unit answers CHS_E_UNSUPPORTED until CHS_VID_END or a new CLAIM */
   uint8_t  nom;             /* the owner's bitmap is held to the nominal box (arb_owner.nominal_only) */
-  uint32_t g_rev, d_rev, b_rev;
+  uint8_t  alone;           /* overlays shown here by themselves (rule 10, CHS_CLAIM_ALONE): the core is the owner, sess is 0 */
+  uint32_t g_rev, d_rev, b_rev; /* b_rev: of the picture drawn, or of the composite (base and overlays) */
+  uint32_t o_rev;           /* overlays drawn over the video shown as paced bitmaps (0 none) */
 };
 
 struct probe_wait {
@@ -46,6 +49,11 @@ static struct {
   struct arb_env aenv;
   struct arb_claim claims[ARB_MAX_CLAIMS];
   struct arb_result res;
+  unsigned nclaims;
+  /* rule 10 (overlay.c): per claim the flags the arbiter has no room for, the switches, the decision of the last pass */
+  struct ovl_flags oflags[ARB_MAX_CLAIMS];
+  struct ovl_env oenv;
+  struct ovl_result ovl;
   struct prefs_flags pf;
   int      prefs_dirty;
   uint32_t prefs_at;
@@ -67,6 +75,12 @@ static uint32_t (*g_clock)(void);
 static uint32_t *g_vbox;
 static struct chs_h264 *g_h264;
 static int g_h264_user = -1; /* d * CHS_AREAS + a of the stream the decoder is working for, -1 none */
+/* The last frame scaled into g_vbox (for overlays drawn over video without a new frame), and the composite of a base and its
+ * overlays (rule 10): SVC_VID_BOX_PIX words, made in chs_core_init (NULL: no overlays, CHS_FEAT_OVERLAY not offered). The back ends
+ * copy a picture during show_bitmap(), so one buffer serves every area. */
+static int g_vbox_area = -1;
+static struct chs_picture g_vbox_pic;
+static uint32_t *g_comp;
 
 void chs_core_set_clock(uint32_t (*now_ms)(void)) { g_clock = now_ms; }
 uint32_t svc_now(void) { return g_clock ? g_clock() : chs_mono_ms(); }
@@ -228,12 +242,157 @@ static int nominal_fit(uint8_t d, uint8_t a, const struct chs_picture *p, struct
   return CHS_E_TOO_BIG;
 }
 
+
+/* ---- overlays (rule 10): the composite of a base and the overlays over it ---- */
+
+static uint32_t mix(uint32_t h, uint32_t v) { return (h ^ v) * 16777619u; }
+
+/* the surface group of d/a in the last decision, NULL when nothing is decided there */
+static const struct ovl_group *group_at(uint8_t d, uint8_t a)
+{
+  unsigned g;
+  for (g = 0; g < CHS_AREAS; g++)
+    if ((C.ovl.group[d][g].areas >> a) & 1u) return &C.ovl.group[d][g];
+  return 0;
+}
+
+/* the group whose overlays go over the picture of session sid in d/a, NULL when none do */
+static const struct ovl_group *over_base(uint8_t d, uint8_t a, uint32_t sid)
+{
+  const struct ovl_group *g = g_comp ? group_at(d, a) : 0;
+  return g && g->n && g->base == sid && g->base_area == a ? g : 0;
+}
+
+static void pic_of(const struct svc_area *ar, struct chs_picture *p)
+{
+  memset(p, 0, sizeof *p);
+  p->x = ar->pic_x;
+  p->y = ar->pic_y;
+  p->w = ar->pic_w;
+  p->h = ar->pic_h;
+  p->stride = ar->pic_stride;
+  p->argb = (const uint32_t *)sess_pic_data(ar);
+  p->flags = ar->pic_flags;
+  p->slot = ar->pic_slotno;
+  p->colours = ar->pic_colours;
+}
+
+/* the revision of a group's overlays: who, where, and each one's picture */
+static uint32_t items_rev(uint8_t d, const struct ovl_group *g, uint32_t h)
+{
+  unsigned k;
+  for (k = 0; k < g->n; k++) {
+    const struct ovl_item *it = &g->item[k];
+    const struct svc_session *s = sess_by_id(it->session);
+    h = mix(h, it->session);
+    h = mix(h, it->area);
+    h = mix(h, s ? s->area[d][it->area].b_rev : 0);
+  }
+  return mix(h, g->n);
+}
+
+/* the nominal box of d/a: the profile's, else the back end's figures; w 0 when neither knows */
+static struct chs_box nominal_of(uint8_t d, uint8_t a)
+{
+  const struct chs_profile *pr = profile_of(d, a);
+  struct chs_bitmap_info info;
+  int i;
+  if (pr && pr->display[d].area[a].bmp.nominal.w) return pr->display[d].area[a].bmp.nominal;
+  memset(&info, 0, sizeof info);
+  i = be_route(d, a, CHS_KIND_BITMAP);
+  if (i >= 0 && C.be[i]->bitmap_probe) C.be[i]->bitmap_probe(C.ctx[i], d, a, &info);
+  return info.nominal;
+}
+
+/* The box overlays are placed against and cut to: over a picture its own box, over video shown as paced bitmaps the last frame's,
+ * alone (or with no base) the nominal box of area a. */
+static struct chs_box canvas_of(uint8_t d, uint8_t a, uint32_t base, uint8_t base_area)
+{
+  const struct svc_session *s = base ? sess_by_id(base) : 0;
+  struct chs_box b;
+  if (s && base_area < CHS_AREAS) {
+    const struct svc_area *ar = &s->area[d][base_area];
+    if ((C.res.owner[d][base_area].kinds & CHS_KIND_BITMAP) && ar->pic_slot >= 0) {
+      b.x = ar->pic_x;
+      b.y = ar->pic_y;
+      b.w = ar->pic_w;
+      b.h = ar->pic_h;
+      return b;
+    }
+    if (g_vbox_area == (int)(d * CHS_AREAS + base_area) && C.st[d][base_area].vdeg) {
+      b.x = g_vbox_pic.x;
+      b.y = g_vbox_pic.y;
+      b.w = g_vbox_pic.w;
+      b.h = g_vbox_pic.h;
+      return b;
+    }
+    return nominal_of(d, base_area);
+  }
+  return nominal_of(d, a);
+}
+
+/* the overlays of g as composite sources, bottom first, placed against ref */
+static unsigned ovl_sources(uint8_t d, const struct ovl_group *g, struct chs_box ref, struct chs_picture pics[OVL_MAX],
+                            struct comp_src src[OVL_MAX])
+{
+  unsigned k, n = 0;
+  for (k = 0; k < g->n && k < OVL_MAX; k++) {
+    const struct svc_session *s = sess_by_id(g->item[k].session);
+    const struct svc_area *ar = s ? &s->area[d][g->item[k].area] : 0;
+    if (!ar || ar->pic_slot < 0) continue;
+    pic_of(ar, &pics[n]);
+    src[n].p = &pics[n];
+    comp_place(&pics[n], ref, &src[n].x, &src[n].y);
+    n++;
+  }
+  return n;
+}
+
+static uint32_t us_now(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (uint32_t)t.tv_sec * 1000000u + (((uint32_t)t.tv_nsec >> 10) * 1049u >> 10); /* nsec / 1000 without a division */
+}
+
+/* The composite of base (NULL: alone) and g's overlays in the box canvas, overlays placed against ref, handed to back end i as the
+ * picture of d/a. Returns the back end's code, or 1 when no composite could be made (canvas larger than g_comp): the caller shows the
+ * base by itself. Log level 2: the time it took and its size (step 9 of docs/COMPOSITING_PLAN.md). */
+static int show_composite(int i, uint8_t d, uint8_t a, const struct chs_picture *base, const struct ovl_group *g, struct chs_box canvas,
+                          struct chs_box ref, struct chs_limit *lim)
+{
+  struct chs_picture pics[OVL_MAX], out;
+  struct comp_src src[OVL_MAX];
+  unsigned n = ovl_sources(d, g, ref, pics, src);
+  uint32_t t0 = us_now(), t1;
+  if (comp_make(base, src, n, canvas, g_comp, SVC_VID_BOX_PIX) < 0) {
+    chs_log(1, "core: composite of %u/%u %ux%u is larger than the buffer: the base alone", d, a, canvas.w, canvas.h);
+    return 1;
+  }
+  t1 = us_now();
+  memset(&out, 0, sizeof out);
+  out.x = canvas.x;
+  out.y = canvas.y;
+  out.w = canvas.w;
+  out.h = canvas.h;
+  out.stride = (uint32_t)canvas.w * 4u;
+  out.argb = g_comp;
+  out.flags = base ? (uint8_t)(base->flags & CHS_BMP_EXTENDED) : 0;
+  out.slot = base ? base->slot : 0;
+  out.colours = base ? base->colours : 0;
+  chs_log(2, "core: composite %u/%u %ux%u at %d,%d, %u overlay(s) over %s, %u us", d, a, canvas.w, canvas.h, canvas.x, canvas.y, n,
+          base ? "a base" : "nothing", (unsigned)(t1 - t0));
+  return C.be[i]->show_bitmap(C.ctx[i], d, a, &out, lim);
+}
+
 static void area_draw(uint8_t d, uint8_t a, struct svc_session *s, uint8_t kinds, uint8_t nominal_only)
 {
   struct area_st *S = &C.st[d][a];
   struct svc_area *ar = &s->area[d][a];
   int force = !S->valid, i, rc;
   struct chs_limit lim;
+  const struct ovl_group *ovg;
+  uint32_t rev;
   memset(&lim, 0, sizeof lim);
 
   if ((kinds & CHS_KIND_GUIDANCE) && a == CHS_AREA_GUIDANCE && s->has_g && (force || S->g_rev != s->g_rev)) {
@@ -259,21 +418,15 @@ static void area_draw(uint8_t d, uint8_t a, struct svc_session *s, uint8_t kinds
       }
     }
   }
-  if ((kinds & CHS_KIND_BITMAP) && ar->pic_slot >= 0 && (force || S->b_rev != ar->b_rev)) {
+  /* the picture, or with overlays over it (rule 10) the composite: rev covers the base and every overlay's picture and place */
+  ovg = (kinds & CHS_KIND_BITMAP) && ar->pic_slot >= 0 ? over_base(d, a, s->id) : 0;
+  rev = ovg ? items_rev(d, ovg, mix(mix(2166136261u, ar->b_rev), nominal_only)) : ar->b_rev;
+  if ((kinds & CHS_KIND_BITMAP) && ar->pic_slot >= 0 && (force || S->b_rev != rev)) {
     struct chs_picture p;
-    S->b_rev = ar->b_rev;
+    S->b_rev = rev;
     i = be_route(d, a, CHS_KIND_BITMAP);
     if (i >= 0) {
-      memset(&p, 0, sizeof p);
-      p.x = ar->pic_x;
-      p.y = ar->pic_y;
-      p.w = ar->pic_w;
-      p.h = ar->pic_h;
-      p.stride = ar->pic_stride;
-      p.argb = (const uint32_t *)sess_pic_data(ar);
-      p.flags = ar->pic_flags;
-      p.slot = ar->pic_slotno;
-      p.colours = ar->pic_colours;
+      pic_of(ar, &p);
       if (nominal_only) { /* never with the extended flag, and only if it fits the nominal box */
         p.flags &= (uint8_t)~CHS_BMP_EXTENDED;
         rc = nominal_fit(d, a, &p, &lim);
@@ -292,16 +445,42 @@ static void area_draw(uint8_t d, uint8_t a, struct svc_session *s, uint8_t kinds
      * and it goes out on a later pass once the back end is free. "Busy" is never a refusal: the client got its picture taken,
      * and an app that read BUSY as REFUSED would give the area up for good (iDriveDeck ShiftDeck in IDEmu, MINI F54). */
     if (i >= 0 && C.be[i]->busy && C.be[i]->busy(C.ctx[i], d, a)) {
-      S->b_rev = ar->b_rev - 1u;
+      S->b_rev = rev - 1u;
       i = -1;
     }
     if (i >= 0) {
-      rc = C.be[i]->show_bitmap(C.ctx[i], d, a, &p, &lim);
+      struct chs_box cv;
+      cv.x = p.x;
+      cv.y = p.y;
+      cv.w = p.w;
+      cv.h = p.h;
+      rc = ovg ? show_composite(i, d, a, &p, ovg, cv, cv, &lim) : 1;
+      if (rc == 1) rc = C.be[i]->show_bitmap(C.ctx[i], d, a, &p, &lim);
       if (rc == CHS_E_BUSY) {
-        S->b_rev = ar->b_rev - 1u; /* the transport is not ready (MOST terminal not available yet): try again */
+        S->b_rev = rev - 1u; /* the transport is not ready (MOST terminal not available yet): try again */
       } else {
         note_draw(d, a, i);
         if (rc != CHS_OK) draw_failed(s, d, a, CHS_KIND_BITMAP, rc, &lim);
+      }
+    }
+  }
+  /* video shown as paced bitmaps with overlays over it: an overlay that changed is drawn with the last frame, without waiting for
+   * the next one (video_as_bitmap() draws them with every frame) */
+  if ((kinds & CHS_KIND_VIDEO) && S->vdeg && g_vbox_area == (int)(d * CHS_AREAS + a)) {
+    const struct ovl_group *g = over_base(d, a, s->id);
+    uint32_t orev = g ? items_rev(d, g, 1u) : 0;
+    i = S->vbe;
+    if (orev != S->o_rev && !(C.be[i]->busy && C.be[i]->busy(C.ctx[i], d, a))) {
+      struct chs_box cv;
+      cv.x = g_vbox_pic.x;
+      cv.y = g_vbox_pic.y;
+      cv.w = g_vbox_pic.w;
+      cv.h = g_vbox_pic.h;
+      rc = g ? show_composite(i, d, a, &g_vbox_pic, g, cv, cv, &lim) : 1;
+      if (rc == 1) rc = C.be[i]->show_bitmap(C.ctx[i], d, a, &g_vbox_pic, &lim);
+      if (rc != CHS_E_BUSY) {
+        S->o_rev = orev;
+        note_draw(d, a, i);
       }
     }
   }
@@ -332,6 +511,8 @@ static void factory_begin(uint8_t d)
     S->kinds = 0;
     S->valid = 0;
     S->vstarted = 0;
+    S->alone = 0;
+    S->o_rev = 0;
     vdeg_end((uint8_t)d, (uint8_t)a);
     if (S->sess) S->resume = 1;
   }
@@ -463,6 +644,7 @@ static void caps_merge(void)
   memset(&m, 0, sizeof m);
   m.size = sizeof m;
   m.night = 255;
+  m.features = g_comp ? CHS_FEAT_OVERLAY : 0;
   for (i = 0; i < C.nbe; i++) {
     struct chs_caps *c = &C.bcaps[i];
     memset(c, 0, sizeof *c);
@@ -523,6 +705,12 @@ static void fill_owners(void)
         ac->owner_level = 1;
         chs_scopy(ac->owner, s->app, sizeof ac->owner);
       } else ac->owner_level = 255;
+      ac->overlays = 0;
+    }
+  for (d = 0; d < CHS_DISPLAYS; d++) /* overlays drawn in each area (over its owner, or alone) */
+    for (a = 0; a < CHS_AREAS; a++) {
+      const struct ovl_group *g = &C.ovl.group[d][a];
+      if (g->n && !C.factory[d] && g->show_area < CHS_AREAS) C.caps.display[d].area[g->show_area].overlays = g->n;
     }
 }
 
@@ -532,6 +720,7 @@ static void prefs_refresh(uint32_t now)
 {
   if (!C.prefs_dirty && chs_since(now, C.prefs_at) < 1000) return;
   prefs_load(&C.aenv, g_sess, &C.pf);
+  prefs_load_overlay(&C.oenv, g_sess);
   svc_log_level = C.pf.log;
   C.prefs_dirty = 0;
   C.prefs_at = now;
@@ -583,6 +772,179 @@ static void build_env(uint32_t near_m[CHS_DISPLAYS])
   }
 }
 
+/* ---- overlays (rule 10): decision, pictures alone, events ---- */
+
+/* the flags and switches overlay.c needs that the arbiter has no room for, then the decision */
+static void ovl_prepare(void)
+{
+  unsigned i, d, a;
+  for (i = 0; i < C.nclaims; i++) {
+    const struct arb_claim *c = &C.claims[i];
+    const struct svc_session *s = sess_by_id(c->session);
+    uint32_t f = s ? s->area[c->display][c->area].flags : 0;
+    C.oflags[i].z = CHS_CLAIM_Z_OF(f);
+    C.oflags[i].alone = (uint8_t)((f & CHS_CLAIM_ALONE) ? 1 : 0);
+    C.oflags[i].no_overlay = (uint8_t)((f & CHS_CLAIM_NO_OVERLAY) ? 1 : 0);
+    C.oflags[i].reserved = 0;
+  }
+  for (d = 0; d < CHS_DISPLAYS; d++)
+    for (a = 0; a < CHS_AREAS; a++) { /* video into a sink of its own cannot be drawn over; video shown as pictures can */
+      const struct area_st *S = &C.st[d][a];
+      int i2 = be_route((uint8_t)d, (uint8_t)a, CHS_KIND_VIDEO);
+      C.oenv.video_sink[d][a] = (uint8_t)(S->vstarted ? 1 : S->vdeg ? 0 : (i2 >= 0 && C.be[i2]->video_start) ? 1 : 0);
+    }
+  /* without the composite buffer nothing is ever drawn over anything: every overlay claim stays as if not shown */
+  ovl_decide(C.claims, C.oflags, g_comp ? C.nclaims : 0, &C.aenv, &C.oenv, &C.res, &C.ovl);
+}
+
+static int alone_here(uint8_t d, uint8_t a)
+{
+  const struct ovl_group *g = group_at(d, a);
+  return g && g->n && !g->base && g->show_area == a;
+}
+
+/* before anything is drawn on the display: areas whose overlays were shown alone and are not now (a base came, they went) */
+static void alone_end(uint8_t d)
+{
+  unsigned a;
+  for (a = 0; a < CHS_AREAS; a++) {
+    struct area_st *S = &C.st[d][a];
+    if (!S->alone || alone_here(d, (uint8_t)a)) continue;
+    if (S->drawn) area_clear(d, (uint8_t)a);
+    S->alone = 0;
+    S->valid = 0;
+  }
+}
+
+/* overlays shown by themselves in d/a: placed against the nominal box and cut to it (an alone picture never takes the extended box:
+ * it would cover areas the arbiter gave to others), drawn in the smallest box round them */
+static void alone_draw(uint8_t d, uint8_t a)
+{
+  struct area_st *S = &C.st[d][a];
+  const struct ovl_group *g = group_at(d, a);
+  struct chs_picture pics[OVL_MAX];
+  struct comp_src src[OVL_MAX];
+  struct chs_box ref = nominal_of(d, a), cv;
+  struct chs_limit lim;
+  uint32_t rev;
+  unsigned n;
+  int i, rc;
+  if (!g || !ref.w || !ref.h) return;
+  rev = items_rev(d, g, 0x414C4F4Eu);
+  if (!S->alone) {
+    S->alone = 1;
+    S->valid = 0;
+  }
+  if (S->valid && S->b_rev == rev) return;
+  n = ovl_sources(d, g, ref, pics, src);
+  cv = comp_bounds(src, n, ref);
+  if (!cv.w || !cv.h) { /* nothing of them inside the box */
+    if (S->drawn) area_clear(d, a);
+    S->alone = 1;
+    S->b_rev = rev;
+    S->valid = 1;
+    return;
+  }
+  i = be_route(d, a, CHS_KIND_BITMAP);
+  if (i < 0) return;
+  if (C.be[i]->busy && C.be[i]->busy(C.ctx[i], d, a)) { /* the next pass, with the pictures newest then */
+    S->b_rev = rev - 1u;
+    S->valid = 1;
+    return;
+  }
+  memset(&lim, 0, sizeof lim);
+  rc = show_composite(i, d, a, 0, g, cv, ref, &lim);
+  S->b_rev = rev;
+  S->valid = 1;
+  if (rc == CHS_E_BUSY || rc == 1) {
+    S->b_rev = rev - 1u;
+    return;
+  }
+  note_draw(d, a, i);
+  S->kinds = CHS_KIND_BITMAP;
+  if (rc != CHS_OK) { /* told to the overlay on top */
+    struct svc_session *top = sess_by_id(g->item[g->n - 1].session);
+    if (top) draw_failed(top, d, g->item[g->n - 1].area, CHS_KIND_BITMAP, rc, &lim);
+  }
+}
+
+static const char *app_of(uint32_t sid)
+{
+  const struct svc_session *s = sid ? sess_by_id(sid) : 0;
+  return s ? s->app : "";
+}
+
+/* the box an overlay claim is placed against now (chs_overlay_info.canvas) */
+static struct chs_box ovl_canvas(const struct arb_claim *c, const struct ovl_state *st)
+{
+  return canvas_of(c->display, c->area, st->base, st->base_area);
+}
+
+/* What each overlay claim is told (docs/ARCHITECTURE.md "Overlays", COMPOSITING_PLAN.md section 9): OWNED / RESUMED when shown,
+ * PREEMPTED with the reason when hidden by someone (not when its own picture went, not for factory output: that is
+ * CHS_EV_FACTORY), CAPS_CHANGED when the box it is placed against changed or it went from over a base to alone or back. Detail:
+ * CHS_EVD_OVERLAY + how it is shown or why it is hidden. */
+static void ovl_events(void)
+{
+  unsigned i;
+  for (i = 0; i < C.nclaims; i++) {
+    const struct arb_claim *c = &C.claims[i];
+    const struct ovl_state *st = &C.ovl.claim[i];
+    struct svc_session *s;
+    struct svc_area *ar;
+    struct chs_box cv;
+    if (!c->overlay) continue;
+    s = sess_by_id(c->session);
+    if (!s) continue;
+    ar = &s->area[c->display][c->area];
+    if (!ar->claimed || !(ar->flags & CHS_CLAIM_OVERLAY)) continue;
+    cv = ovl_canvas(c, st);
+    if (st->shown && !ar->ovl_shown) {
+      ipc_event(s, ar->preempted ? CHS_EV_RESUMED : CHS_EV_OWNED, c->display, c->area, (uint8_t)(CHS_EVD_OVERLAY | st->shown),
+                app_of(st->base));
+      ar->preempted = 0;
+    } else if (!st->shown && ar->ovl_shown) {
+      if (st->why != CHS_OVL_WHY_NONE) {
+        const char *by = app_of(st->base);
+        if (st->why == CHS_OVL_WHY_TOO_MANY) {
+          const struct ovl_group *g = group_at(c->display, c->area);
+          if (g && g->n) by = app_of(g->item[0].session); /* the lowest shown: it stayed, this one did not */
+        }
+        if (st->why != CHS_OVL_WHY_FACTORY)
+          ipc_event(s, CHS_EV_PREEMPTED, c->display, c->area, (uint8_t)(CHS_EVD_OVERLAY | st->why), by);
+        ar->preempted = 1;
+      }
+    } else if (st->shown && (st->shown != ar->ovl_shown || memcmp(&cv, &ar->ovl_canvas, sizeof cv))) {
+      ipc_event(s, CHS_EV_CAPS_CHANGED, c->display, c->area, CHS_EVD_OVERLAY, app_of(st->base));
+    }
+    ar->ovl_shown = st->shown;
+    ar->ovl_canvas = cv;
+  }
+}
+
+int core_overlay_info(const struct svc_session *s, uint8_t d, uint8_t a, struct chs_overlay_info *out)
+{
+  unsigned i;
+  const struct svc_area *ar = &s->area[d][a];
+  memset(out, 0, sizeof *out);
+  out->base_area = 0xFF;
+  if (!ar->claimed || !(ar->flags & CHS_CLAIM_OVERLAY)) return CHS_E_NO_CLAIM;
+  for (i = 0; i < C.nclaims; i++) {
+    const struct arb_claim *c = &C.claims[i];
+    const struct ovl_state *st = &C.ovl.claim[i];
+    if (c->session != s->id || c->display != d || c->area != a || !c->overlay) continue;
+    out->shown = st->shown;
+    out->why = st->why;
+    out->base_area = st->base_area;
+    out->rank = st->rank;
+    out->canvas = ovl_canvas(c, st);
+    chs_scopy(out->base_app, app_of(st->base), sizeof out->base_app);
+    return CHS_OK;
+  }
+  out->canvas = nominal_of(d, a); /* claimed since the last pass: not decided yet */
+  return CHS_OK;
+}
+
 static void probe_service(int force);
 
 void core_pass(void)
@@ -596,7 +958,9 @@ void core_pass(void)
   prefs_refresh(now);
   build_env(near_m);
   n = sess_build_claims(C.claims, ARB_MAX_CLAIMS, now, &C.aenv, near_m);
+  C.nclaims = n;
   arb_decide(C.claims, n, &C.aenv, &C.res);
+  ovl_prepare();
   for (d = 0; d < CHS_DISPLAYS; d++) {
     if (C.factory[d] != C.fprev[d]) {
       if (C.factory[d]) factory_begin((uint8_t)d);
@@ -604,8 +968,12 @@ void core_pass(void)
       C.fprev[d] = C.factory[d];
     }
     if (C.factory[d]) continue; /* BMW's output: not a single call for this display */
+    alone_end((uint8_t)d); /* first: a clear after a base's picture on the same surface would take it away */
     for (a = 0; a < CHS_AREAS; a++) area_apply((uint8_t)d, (uint8_t)a, &C.res.owner[d][a]);
+    for (a = 0; a < CHS_AREAS; a++)
+      if (alone_here((uint8_t)d, (uint8_t)a)) alone_draw((uint8_t)d, (uint8_t)a);
   }
+  ovl_events();
   for (i = 0; i < C.nbe; i++) /* "at once after any call" */
     if (C.touched & (1u << i)) C.be[i]->tick(C.ctx[i]);
   C.touched = 0;
@@ -781,7 +1149,6 @@ static int video_as_bitmap(struct svc_session *s, struct area_st *S, uint8_t d, 
   const struct chs_picture *show = &src;
   int i = S->vbe, r;
   uint32_t k, n;
-  (void)s;
   if (m->codec == CHS_CODEC_H264_ANNEXB || m->codec == CHS_CODEC_H264_AVCC) {
     if (!g_h264 || (g_h264_user >= 0 && g_h264_user != (int)(d * CHS_AREAS + a))) return CHS_E_UNSUPPORTED; /* no decoder, or busy */
     g_h264_user = (int)(d * CHS_AREAS + a);
@@ -819,7 +1186,19 @@ static int video_as_bitmap(struct svc_session *s, struct area_st *S, uint8_t d, 
   out.w = info.nominal.w;
   out.h = info.nominal.h;
   out.argb = g_vbox;
-  r = C.be[i]->show_bitmap(C.ctx[i], d, a, &out, lim);
+  g_vbox_pic = out;
+  g_vbox_area = (int)(d * CHS_AREAS + a);
+  { /* overlays over the video (rule 10): every frame is a composite while one is shown */
+    const struct ovl_group *g = over_base(d, a, s->id);
+    struct chs_box cv;
+    cv.x = out.x;
+    cv.y = out.y;
+    cv.w = out.w;
+    cv.h = out.h;
+    r = g ? show_composite(i, d, a, &out, g, cv, cv, lim) : 1;
+    S->o_rev = g ? items_rev(d, g, 1u) : 0;
+  }
+  if (r == 1) r = C.be[i]->show_bitmap(C.ctx[i], d, a, &out, lim);
   note_draw(d, a, i);
   C.be[i]->tick(C.ctx[i]);
   return r;
@@ -1019,10 +1398,12 @@ int chs_core_init(void)
   C.idle_since = svc_now();
   C.last_tick = svc_now() - SVC_TICK_MS;
   g_vbox = (uint32_t *)malloc(SVC_VID_BOX_PIX * sizeof(uint32_t)); /* NULL: video cannot be shown as bitmaps */
+  g_vbox_area = -1;
+  g_comp = (uint32_t *)malloc(SVC_VID_BOX_PIX * sizeof(uint32_t)); /* NULL: no overlays (rule 10) */
   g_h264 = chs_h264_open();
   g_h264_user = -1;
-  chs_log(1, "core: up, port %u, epoch %u, video as bitmaps %s, H.264 decoder %s", (unsigned)port, (unsigned)svc_epoch,
-          g_vbox ? "yes" : "no", g_h264 ? "yes" : "no");
+  chs_log(1, "core: up, port %u, epoch %u, video as bitmaps %s, H.264 decoder %s, overlays %s", (unsigned)port, (unsigned)svc_epoch,
+          g_vbox ? "yes" : "no", g_h264 ? "yes" : "no", g_comp ? "yes" : "no");
   core_pass();
   return 0;
 }
@@ -1044,6 +1425,15 @@ static void bitmap_free_events(void)
       if (i < 0) continue;
       s = sess_by_id(S->sess);
       if (s && (s->area[d][a].kinds & CHS_KIND_BITMAP)) ipc_event(s, CHS_EV_BITMAP_FREE, (uint8_t)d, (uint8_t)a, 0, "");
+    }
+    for (a = 0; a < CHS_AREAS; a++) { /* every overlay drawn: the composite took its picture too */
+      const struct ovl_group *g = &C.ovl.group[d][a];
+      unsigned k;
+      if (!g->n || g->show_area >= CHS_AREAS || !C.st[d][g->show_area].drawn) continue;
+      for (k = 0; k < g->n; k++) {
+        const struct svc_session *s = sess_by_id(g->item[k].session);
+        if (s) ipc_event(s, CHS_EV_BITMAP_FREE, (uint8_t)d, g->item[k].area, CHS_EVD_OVERLAY, "");
+      }
     }
   }
 }
@@ -1105,6 +1495,9 @@ void chs_core_shutdown(void)
   g_h264 = 0;
   free(g_vbox);
   g_vbox = 0;
+  g_vbox_area = -1;
+  free(g_comp);
+  g_comp = 0;
   sess_shutdown();
   state_remove();
   if (C.pidfile[0]) unlink(C.pidfile);

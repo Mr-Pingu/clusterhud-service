@@ -87,3 +87,4 @@ Needs one pinned upstream LLVM (`toolchain.txt`, the same as nbtevo-carplay-adva
 - `docs/FAMILIES.md` - what each car family can show, and where each figure comes from
 - `docs/BUILD_RULES.md` - the two builds and the rules for code that goes to the unit
 - `docs/SOURCES.md` - where code may come from
+- `NOTICE` - findings of other projects used with permission

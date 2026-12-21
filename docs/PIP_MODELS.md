@@ -62,8 +62,18 @@ but is not what a real G30 was seen to take; it is gone from the code.
 | 000A ManeuverDescription | as in RIC_MODELS.md; its guiding element field names **0x07000000** while the picture plays, 0xFFFFFFFF otherwise | [EXP f1, f2]: with the field left 0xFFFFFFFF the emulated cluster accepted everything and showed no picture (f1); naming the model shows it (f2). The reference capture left the field unset, but its sender followed a whole factory route graph; ours sends the guidance alone. Which of the two a real unit wants is not known |
 | answers | 00 to all of them [EXP f1] | |
 
-Order: check, resource, attach, then the description naming it (all on the one connection, again each time the session opens and when the sink moves
-to the other display). Stopping: attach with 0xFFFFFFFF and the description unnamed; the arrow comes back (not photographed).
+Order, NBT-AAD's car-verified producer's (seen working on G-series cars in Klepic95's id6-g-series-hud-arrow-and-maps, which runs
+that producer unchanged): `ric_create` (a controller of our own, below), check, resource, `ric_initialize`, then the guidance with
+the attach and the description naming it (all on the one connection). The back end puts check and resource into the session from
+someip-ric's pre-initialize hook (`ric_session_prehook`) whenever the display sink has answered by the time `ric_create` is answered;
+when it has not, they go out with the first picture, after initialize, as before. They are sent once per instance: a sink that moves
+to the other display gets only the attach again (the resource is the whole 800 x 480 backing either way). Stopping: attach with
+0xFFFFFFFF and the description unnamed; the arrow comes back (not photographed).
+
+**The controller.** With the picture-in-picture back end the guidance instance is a controller of our own: `ric_create` with
+"BMW.IC.Guidance", "ICGuidanceController", "BMW AG", 3, 2, 16 (NBT-AAD's producer), not the head unit's own navigation's
+"ICGuidanceControl", "", 3, 3, 1, which someip-ric sends alone. On a car the navigation holds its own instance; the two must not be
+one. The emulated cluster answers both with handle 0xC8 [EXP p4, o1]. `CHS_RIC_CONTROLLER=factory` (or `own`) decides instead.
 
 ## 4. The frame and its header row
 
@@ -109,20 +119,33 @@ wraps, then 0x40. Golden bytes in `tests/pip/test_pip.c` (test_golden). The SD p
 cluster's 160.48.199.96 (NBT-AAD sends to the same). Until 0.5.15 the message carried a FindService entry as well and a TTL
 of 3 s renewed every 2 s; the emulated cluster accepted both forms.
 
-**Source address.** NBT-AAD sends everything from its own address 160.48.199.120 (alias on `vlan73`; the unit's own
+**Source address.** NBT-AAD sends everything from an address of its own, 160.48.199.120 (alias on `vlan73`; the unit's own
 160.48.199.119 stays with BMW's navigation, which holds a subscription of its own from there): the SD datagrams, the B009
-connection and the B006 connection. `CHS_SOURCE_ADDR=160.48.199.120` makes every SOME/IP socket of the service
-(`ric_sock.c`) bind to it. The address has to exist on the interface; the installer adds it (nothing here adds it). Without
-the variable the sockets use the unit's own address as before. Unverified on a car: whether the cluster needs it.
+connection and the B006 connection. Klepic95's G-series build, which shows the map in G-series clusters, adds .120 at boot and
+keeps it. With the picture-in-picture back end every SOME/IP socket of the service (`ric_sock.c`) binds to 160.48.199.120 by
+default (`ric_sock_source_default`). The pref `source_addr` ("a.b.c.d") names another: NBT-AAD adds .120 only while its player
+runs and refuses to start its picture-in-picture when .120 is already on the unit or answers ARP from another station, so
+CarPlay Advanced's `boot.sh` writes 160.48.199.121 there when it finds NBT-AAD installed. The address has to exist on the
+interface: nothing here adds it (CarPlay Advanced's `boot.sh` does, for an Ethernet cluster). When it is not there the socket
+keeps the unit's own address, so the guidance still reaches the cluster, and the back end logs "pip: <address> is not on the unit
+(no alias on vlan73) ..." once a connection stands ("pip: talking from <address>" when it is). `CHS_SOURCE_ADDR=a.b.c.d` names an
+address over both, `CHS_SOURCE_ADDR=unit` the unit's own. Unverified on a car with clusterhud: that the cluster needs an address
+of its own (it is what both working projects do), and that it takes .121 as it takes .120 (of the network 160.48.199.x the G30
+High HMI image names only the cluster's own .96 as a constant, neither .119 nor .120).
 
 ## 6. Where the video comes from in the car (target output)
 
 - The head unit's QNX Screen configuration has two displays: display 1 the central display (by coding 800x480 ..
   1920x720), display 2 **800 x 480 @ 60** on every head-unit configuration, framebuffer class `framebuffer2`,
   pipeline 2, formats `rgba8888 rgbx8888 nv12` ([HU file] `bin/start_screen.sh`, `lib/graphics/omap5430_ES2_0/graphics-*.conf`;
-  the `-debug` directory differs only in the `_g` driver names). The cluster's video frame has the same size. Display 2
-  is taken to be the link to the cluster (inferred: no file names it; on the rear-seat unit, hostname rse-omap, the
-  same scripts choose another configuration).
+  the `-debug` directory differs only in the `_g` driver names). Display 2 is the link to the cluster, by its port
+  setting: in the port library `lib/graphics/omap5430_ES2_0/libwfdcfg.so` ([HU file]) port 2's extension list
+  (`lcd_port_ext`) has `enable_rgba_over_rgb` = 1 (a constant there, not coding and not set by the navigation), and
+  port 2's mode setter (`port_set_mode2`, 0x29ec) then widens the line: the width rounded up to a multiple of 3 in
+  steps of 32 (800 -> 864), then times 4/3 -> **1152 x 480 RGB**, so a 24-bit link carries every byte of the RGBA
+  pixels. That is exactly the frame the cluster captures (G30 High and Mid in the emulator: 1152 x 480, 24 bit,
+  stride 3456 = 864 RGBA pixels a line). No file names the cluster; on the rear-seat unit (hostname rse-omap) the
+  same scripts choose another configuration.
 - The navigation drives it: NavNBTEvoController has the PiP jobs ("PiPComICHUD", "PiPComCID", "sendPlayToICHUD",
   "setPIPElementForICHUD", "isMainPhaseForPIP", "Hud switch to Kombi") and draws its map through the layer manager
   ("notify at mapcanvas service with layer id") ([HU file]). The layer manager is `opt/sys/bin/LayerManagerService`:
@@ -190,11 +213,22 @@ R_ARM_JUMP_SLOT names. Not confirmed on a car - see section 10.
 display manager refuses VISIBLE and ZORDER writes from an application context (flag 0), and a window that cannot be made
 visible shows nothing. `CHS_PIP_SCREEN_CONTEXT=0` opens an application context again.
 
+**Showing the window** (NBT-AAD's order): the first frame is posted while the window is still invisible; 200 ms later (on the
+back end's clock, from its tick: the service never sleeps) the window must still be on the video-link display, and TRANSPARENCY
+(source), GLOBAL_ALPHA 255, ZORDER 1000 and VISIBLE 1 are set, then `screen_flush_context(ctx, 1)` sends them at once. After
+every later post VISIBLE, ZORDER and DISPLAY are read back; what the window manager changed is set again and flushed, and the
+report line counts it ("set again after the window manager N times"). Hiding sets VISIBLE 0 and flushes. Up to 0.5.19 the window
+was made visible before its first post and the context was never flushed. `screen_get_window_property_iv` and
+`screen_flush_context` are looked up in libscreen.so.1 with the others.
+
 ## 7. Conditions before the cluster shows the picture
 
 1. B009: subscribed, event 8001 received, **SinkSwitchCompleted(selection, 0)** sent for it [FW-High 0x340610].
 2. B006: a guidance session with a guidance view on (an app's guidance, or - since 0.5.15, with no app guiding - an empty
-   placeholder view the first picture asks for: a left turn in 0 m, no road (the emulated cluster draws nothing for a view without a distance model, run n1-n5); `ric_session_hold`, answered
+   placeholder view the first picture asks for: a left turn in 0 m, no road, and a distance model with an empty text and the
+   bar hidden (`blank_dist`: the text's BOM and NUL only, byte A = 255; NBT-AAD's cluster map player sends its distance and
+   road labels that way). The cluster then shows the picture alone, with no "0 m" box [EXP b1, b2]; a view without a distance
+   model draws nothing (run n1-n5); `ric_session_hold`, answered
    CHS_E_BUSY until it is up. An app's guidance replaces it and it comes back when that ends; it goes when the picture stops)
    with our guidance on (description + ManeuverListState state 2, RIC_MODELS.md), the
    resource 0x02000000 set (check, then the 800 x 480 resource), **the type-7 detailed maneuver naming it**
@@ -237,7 +271,9 @@ reserved bytes.
 | f1 | `tools/pip_send` with check, 800 x 480 resource, type-7 attach, 84-byte header with the context word; the description unnamed; HUD | all answers 00, 565 frames, none refused; **no picture** (arrow, "Main Street", "300 m" only) |
 | f2 | f1 with the description naming 0x07000000 (HUD, then `HMIEMU_DEV_NAVI_BOTH=1`) | HUD: **colour bars in the guidance box** under "Main Street"; cluster (`HMIEMU_DEV_NAVI_BOTH=1`, event selection 1, 620 x 313): **colour bars in the map area** under "Main Street", counter blocks at the bottom, 562 frames |
 | n1-n5 | picture with no app guidance (`pip_send -n`, cluster sink): placeholder with the distance left out (CCP 20000 m, then 100 m), with a blank road, then a left turn in 300 m with "Main Street", then the same in 0 m without a road | the first three: all answers 00, frames accepted, **no picture**; the last two: **colour bars in the map area** ("Main Street" and "300 m", or an empty street line and "0 m") |
-| n6 | `pip_send -n` (video alone, no guidance), the cluster sink: the final placeholder | **colour bars in the cluster map area**, "0 m" box |
+| n6 | `pip_send -n` (video alone, no guidance), the cluster sink: the placeholder with "0 m" | **colour bars in the cluster map area**, "0 m" box |
+| b1 | `pip_send -n -t 180`, cluster sink, `run g30-high` with `probe ignition on`: the placeholder's distance model with an empty text and the bar hidden (`blank_dist`) | sink 620 x 313, 686 frames, all answers 00; **colour bars alone in the right dial**: no street line, no distance box, the counter blocks change; after the stop the rev counter again |
+| b2 | b1 on `run supra-mid` (`-f supra-mid`) | sink 460 x 237, 692 frames, 25 requests all answered; **colour bars alone in the panel** between the clock line and the range line, as a real Supra shows the cluster map with no route; empty after the stop |
 | n7 | the same with the HUD sink (`run g30-high` with the developer switch `HMIEMU_DEV_KPATCH=112a585:06`, which sets "navigation in the HUD" in the coding; without it the run's sink is the cluster) | **colour bars in the HUD guidance box**, "0 m" box |
 | g1 | `tools/pip_send -m 3000` (a left turn 3000 m away with "Main Street", video, cluster sink) for 70 s each: 0.5.15 (thresholds 10000, 5000, 1000, 200 m), then 0.5.16 (3000, 2000, 1000 km, 200 m while the video's element is named), on one running `g30-high` | both: sink 620 x 313, about 140 frames in 30 s, none dropped, all answers 00. 0.5.15: **no picture**, the turn panel with the arrow and "3 km" (guiding step 2). 0.5.16: **colour bars in the cluster map area** with "Main Street" and "3 km" (guiding step 31) |
 | c2 | c1 with the display sink unreachable (the family stays generic-someip, as clusterhud 0.3.0 had it without a pref) | the client is told the HUD is not fitted and claims the cluster only; the arrow still shows in the HUD (the cluster puts the navigation where it is coded) |
@@ -261,21 +297,19 @@ reserved bytes.
 - What the CRC, the checksum, the "predicted" bytes and the content type mean; whether a frame with a non-zero CRC
   that does not match is dropped.
 - The car's video link, i.e. everything of the `screen` output (section 6) - **car-unverified**:
-  - that display 2 (the second display list entry, 800x480) is the link to the cluster (inferred from the
-    configuration only);
+  - that our window is on the right Screen display: display 2 is the cluster link by the head unit's port setting
+    (section 6), but which entry of the context's display list is display 2 is taken from the list's order;
   - that the head unit drives display 2 (and the cluster takes its picture) when the navigation shows no PiP of its own;
   - z-order 1000 (surface 9000) against the navigation's layer: LayerManagerService places its windows at 10000 - n;
     the PiP layer's own value was not found in the unit; 1000 is the reference capture's;
   - whether LayerManagerService, a window-manager context that sees our window, leaves it alone or hides / reorders it
     (the title now decodes to display 1, surface 9000; what the manager does with that surface is not known);
-  - how the frame's bytes arrive: an RGB link carries no fourth byte, so header bytes 3, 7, 11 ... (bytes 3 "mode
-    changed", 7 "content type" among them) may not reach the cluster as written; FrameId (0-1) and plane (4) are in
-    colour bytes;
-  - the colour order on the link (B, G, R in memory as on the emulator's port; RGBX8888 by the header's definition);
+  - the colour order on the link (B, G, R in memory as on the emulator's port; RGBX8888 by the header's definition).
+    All four bytes of a pixel do travel (port 2 sends RGBA over RGB, section 6), so the header's bytes 3, 7, 11 ...
+    arrive as written;
+  - that the G30's head-unit software (ID5_2403 and later) has the same port library as the image read here;
   - the cost on the unit: one 1.5 MB copy and one Screen message per frame (not measured).
-- Whether the head unit accepts resource and attach calls on the factory instance 0xC8 from our own TCP connection: the
-  reference capture was made with a sender bound to its own address on the head unit's network; ours uses the one the
-  unit gives it. The cluster takes the calls from any client in the emulator [EXP f1].
+- Whether a real cluster gives our own controller an instance of its own (the emulated one answers 0xC8 to both controllers).
 - Whether BMW's navigation, when it starts guiding while we show a picture, also sends its own resource / element /
   description on the same handle (then its picture wins, which is what we want) - the factory flag of someip-ric is
   the only sign used.

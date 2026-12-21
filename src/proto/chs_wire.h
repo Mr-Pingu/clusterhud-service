@@ -37,9 +37,11 @@ enum {
   CHS_M_CAPS_REQ, CHS_M_AREA_REQ, CHS_M_PROBE_REQ,
   CHS_M_PREF_GET, CHS_M_PREF_SET,
   CHS_M_SEEN, /* 16: MOST messages another process saw (the HMI plugin); no session needed, never answered */
+  CHS_M_OVERLAY_REQ, /* 17: where an overlay claim stands (services with CHS_FEAT_OVERLAY) */
   /* service -> client */
   CHS_M_WELCOME = 64, CHS_M_ACK, CHS_M_EVENT,
-  CHS_M_CAPS, CHS_M_AREA, CHS_M_PROBE, CHS_M_PREF
+  CHS_M_CAPS, CHS_M_AREA, CHS_M_PROBE, CHS_M_PREF,
+  CHS_M_OVERLAY /* 71 */
 };
 
 struct chs_m_hello   { char app[16]; uint32_t abi; uint32_t pid; };
@@ -58,6 +60,16 @@ struct chs_m_event { struct chs_event ev; uint32_t epoch; };
 struct chs_m_where  { uint8_t display, area, kinds, level; uint32_t flags; uint32_t ms; };
 /* CLAIM: kinds, flags.  RELEASE: display, area.  URGENT: level, ms.
  * AREA_REQ / PROBE_REQ: display, area. */
+
+/* The CLAIM flags' combinations (include/clusterhud.h, CHS_CLAIM_*), checked the same way by the library and the service: 1 when
+ * they may go together with these kinds. An overlay is a picture only, never extended (it covers no area) and never refuses
+ * overlays itself; ALONE and a z belong to an overlay. Bits nobody defined are not looked at (an older service ignores them). */
+static inline int chs_claim_flags_ok(uint8_t kinds, uint32_t flags)
+{
+  if (flags & CHS_CLAIM_OVERLAY)
+    return kinds == CHS_KIND_BITMAP && !(flags & (CHS_CLAIM_EXTENDED | CHS_CLAIM_NO_OVERLAY));
+  return !(flags & CHS_CLAIM_ALONE) && CHS_CLAIM_Z_OF(flags) == 0;
+}
 
 /* DRAW: the struct chs_drawing itself is in the shared file
  * clusterhud-<session>-<display><area>d (note the trailing "d": an area can
@@ -84,6 +96,7 @@ struct chs_m_video {
 
 struct chs_m_area  { uint8_t display, area; uint16_t reserved; struct chs_area_info info; };
 struct chs_m_probe { uint8_t display, area; uint8_t final; uint8_t reserved; struct chs_bitmap_info info; };
+struct chs_m_overlay { uint8_t display, area; uint16_t reserved; struct chs_overlay_info info; };
 /* final 0: figures from the profile, a measured answer follows; 1: last word. */
 
 struct chs_m_pref  { char key[32]; char value[160]; };

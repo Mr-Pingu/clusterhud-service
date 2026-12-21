@@ -46,4 +46,7 @@ uint8_t chs_profile_text_roles(const struct chs_profile *p, uint8_t d, uint8_t a
  * available 0 (state: the back end's). For MOST, at the profile's default transmission type and pacing. */
 void chs_profile_area_info(const struct chs_profile *p, uint8_t d, uint8_t area, struct chs_area_info *out);
 
+/* bmw-6wb: the three colour tables of each display, [display][table][0 day, 1 night][index] (bmw_6wb.c; switch navi_color_table) */
+extern const uint32_t chs_bmw_6wb_palette[2][3][2][12];
+
 #endif

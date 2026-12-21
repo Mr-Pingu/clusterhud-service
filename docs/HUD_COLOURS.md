@@ -82,7 +82,8 @@ stored with the item (`HmiGraph_SetFillColor`) and copied to every polygon (+0x1
 
 **Which table.** Navigation coding, block 3000 byte 0x20 (`NaviColorTable`, read by `HMI_Navi_C_CDBus_Blk3000`): 1 -> table 1,
 2 -> table 2, 3 -> table 0; 0 is logged as "NaviColorTable value is unknown" and gives table 0. Blank coding (the emulated unit)
-gives table 0. Nothing else writes that byte: the table does not depend on the hardware variant, the chosen display design or
+gives table 0. In the coding data the value is 2 bits of the cluster coding (9C8), block 3000 byte 42, mask 0x06 (an installer app can read it
+there; clusterhud's pref `navi_color_table` carries it). Nothing else writes that byte: the table does not depend on the hardware variant, the chosen display design or
 the time of day, only on the cluster's coding, which a coding tool can change. Which value real cars carry is not known (the coding data in PSdZ is encrypted). Issue #54's F34 showed the effect
 colour as a slightly different orange at night, so that car is most likely on table 1 or 2.
 

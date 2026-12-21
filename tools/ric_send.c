@@ -115,7 +115,7 @@ int main(int argc, char **argv)
   printf("connected\n");
   /* the session: repeated every 3 s for up to 60 s (the cluster answers only after its start-up) */
   for (k = 0; k < 20; k++) {
-    n = ric_pl_create(c.frame + RIC_HDR, sizeof c.frame - RIC_HDR);
+    n = ric_pl_create(c.frame + RIC_HDR, sizeof c.frame - RIC_HDR, 0);
     rc = ric_client_call(&c, RIC_M_CREATE, n, &a, 3000);
     if (rc == 0 && a.len >= 4) break;
     printf("ric_create: %s\n", rc < 0 ? "no answer" : "refused");

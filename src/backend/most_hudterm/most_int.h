@@ -42,10 +42,12 @@ enum {
   F_POLYGON = 0x21D,    /* AddPolygon [h][idx][kind][k][x,y s16...] */
   F_REMOVEALL = 0x220,
   F_BARVALUE = 0x227,   /* PotentiometerSetValue [h][i32 value][02]: the distance bar */
+  F_BARRANGE = 0x229,   /* PotentiometerSetRange [h][u8][min i32][i8][max i32][i8][i32][i8] (bmw-6wb: 0..500, seen in one F33 LCI) */
   F_FRAMEADD = 0x22B,   /* FrameAddItem (set-up) */
   F_BATCH = 0x300,      /* packetizer container (type 4) */
   F_HUDSEL = 0xC01,     /* HUDSelection status */
   F_GETSIZE = 0xC04,    /* ImageGetSize [h] or [h][01] */
+  F_SCREEN = 0xC07,     /* bmw-6wb HUD: 00 26 00 17 02 puts its distance and unit texts back in place (seen in one F33 LCI) */
   F_BITMAP = 0xC05      /* ImageAddBitmap */
 };
 #define MOST_ERR_BUSY 0x40
@@ -177,6 +179,7 @@ struct most_inflight {
 struct most_bmpstream {
   uint8_t active, area, fmt, segs, next, tx, show, flags; /* tx: MOST_TX_TERM or MOST_TX_ASYNC; flags 1 layer, 2 swap */
   uint8_t tail;                                              /* bmp_delta: after the last segment, an empty picture on the second surface (the layer goes) */
+  uint8_t show_wait;                                         /* show_answered: the show calls wait for the last segment's answer */
   uint16_t surf, other;
   int16_t x, y;
   uint32_t len, seg, start_ms, calls;
@@ -229,6 +232,8 @@ struct most_term {
   struct chs_box box;               /* BMW's arrow box: chs_area_info.arrow */
   uint8_t box_src;                  /* CHS_SRC_* */
   uint16_t buf_w, buf_h;            /* the buffer as measured (C04 on buffer A), 0 = not measured */
+  uint8_t box_user;                 /* the box is the user's (switch hud_box / hud_box_2): a measurement leaves it alone */
+  uint16_t ubuf_w, ubuf_h;          /* the buffer that goes with it (hud_box mini / 6wa), 0 = none of its own */
   uint8_t measure_due, measuring;
   uint16_t meas_h, meas_w, meas_ht;
   uint8_t meas_ok, meas_err;
@@ -250,7 +255,9 @@ struct most_term {
   uint8_t bmp_shown[CHS_AREAS];
   uint8_t layer_shown;              /* dev switch bmp_layer: the second picture surface is shown over the first */
   uint16_t swap_up;                 /* bmp_swap: the surface whose picture is shown, 0 none */
+  uint8_t f3_switched;              /* CHS_QUIRK_FRAME_SWITCH: frame 1 switched to frame 3 */
   uint8_t swap_texts;               /* bmp_swap: the frame's own texts emptied since the terminal was last forgotten */
+  uint8_t street_off;               /* covers_street: the GUIDANCE street emptied for a picture on the strip, written again after it */
   uint8_t bmp_redo;                 /* area + 1 of a picture to send again (after a transmission-type fallback, or a segment lost) */
   uint8_t bmp_redo_lost;            /* that resend is for a lost segment (the log says which) */
   uint8_t c05_each;                 /* this unit answered every C05 call of a picture: one left unanswered later counts as lost */
@@ -259,6 +266,7 @@ struct most_term {
   /* texts: coding fallback (1.3.9 #26), Hangul (1.3.11 #27), the navigation's text handles (1.5.0 #28) */
   int8_t enc_step, enc_fixed;
   uint8_t roman, text_redo;
+  uint8_t icons_said; /* draw_full: the 6WB road-icon slots hidden, logged once */
   uint32_t wide_ms, hangul_ms, text_no;
   uint16_t ts_h[8], ts_last[3], ts_order[3];
   uint32_t ts_cnt[8], ts_k, ts_last_ms[3], ts_last_n;
@@ -274,6 +282,13 @@ struct most_term {
   uint32_t sel_poll_ms;             /* last HUDSelection Get of our own (factory.c) */
   uint32_t knav_ms;                 /* last KombiSelection Set of ours (CHS_QUIRK_KOMBI_NAV, term.c) */
   uint8_t factory_last;
+  /* bmw-6wb HUD (82/02), a speed camera warning (factory.c, seen in one F33 LCI): the warning's own bar (0x227 on 0x35 from another
+   * client, ending 00) seen in this cover, its last value, when it came, the odometer then (GPS), the warning's last text */
+  uint8_t wb_bar;
+  uint32_t wb_val, wb_val_ms, wb_odo, wb_text_ms, wb_from;
+  uint8_t c07_sent;                 /* bmw-6wb HUD: the C07 of this connection went (draw.c, before the first text) */
+  uint16_t lane_vis;                /* lane_cells: the lane cell (0x23 / 0x24) shown now, 0 none */
+  uint8_t lane_n;                   /* lane_cells: polygons in it */
 
   /* bitmaps */
   struct most_bmpstream bs;
@@ -320,6 +335,9 @@ struct most_ctx {
   int8_t pref_tx;                   /* -1 none */
   uint8_t comma;                    /* hud_comma: the distance's comma stays a comma */
   uint16_t pts_pref;                /* hud_points: points per polygon instead of the profile's (test switch), 0 = the profile's */
+  struct chs_box ubox[2];           /* hud_box (k 0) and hud_box_2 (k 1) as switches give them, w == 0 = unset */
+  uint16_t ubuf_w[2], ubuf_h[2];    /* hud_box mini / 6wa: their buffer */
+  uint8_t ubox2_full;               /* hud_box_2 full: the 82/02 copies take the 82/00 terminal's box unchanged */
 
   uint32_t pending_chg;
   uint8_t opened, attached_logged, loaded, clear_only;
@@ -331,7 +349,9 @@ struct most_ctx {
   struct chs_drawing kept[2];       /* per terminal: the app's GUIDANCE drawing */
   uint8_t tmp[MOST_SEG_HIGH_MAX + 200]; /* one call assembled for the link (a type-1 C05 of up to 56 KB + header) */
   uint8_t sel_poll;                 /* switch hud_sel_poll: ask HUDSelection every 2 s (factory.c) */
+  uint8_t no_tx0_said;              /* most_send moved a type 0 message to another type on a CHS_QUIRK_NO_TX0 family (logged once) */
   uint8_t knav_off;                 /* switch kombi_nav 0: no KombiSelection Set before pictures (CHS_QUIRK_KOMBI_NAV) */
+  uint8_t pref_smooth;              /* switch bmp_smooth: 0 = the profile's, 1 off, 2 on */
   uint16_t pref_bits;               /* switch bmp_bits: 0xRGB bits kept a channel of 0x81 pictures, 0x888 none; 0 = the profile's */
   uint8_t pref_col;                 /* switch bmp_colours: colours of a bitmap after the cut (2..255), 1 no cut, a tester's override; 0 = the profile's (0 = none) */
   uint32_t trace_left;              /* switch most_trace N: the next N calls and answers of the HUD terminal go to the log (a test) */
@@ -354,9 +374,25 @@ struct most_ctx {
   uint16_t pref_seg_max;            /* switch bmp_seg_max: no C05 segment longer than this (emulators); 0 = the rule alone */
   uint16_t pref_wait;               /* switch call_wait: a single call waits for its answer at most this many ms (1..1000), a test of
                                      * the real unit; 0 = the display's pace_ms (MOST_PACE_MS if none) */
-  uint8_t tx_mix;                   /* switch most_mix (on by default; 0 = off): on MOST High only the bitmap goes MOST High, the rest type 0 */
+  uint8_t tx_mix;                   /* switch most_mix (1 by default; 0 = off): on MOST High only the bitmap goes MOST High, the rest type 0, but every call goes with the pictures' type while one is up (term_pic_tx); 2: type 0 beside the pictures too (up to 0.5.18) */
   uint8_t direct_foreign;           /* our link delivered another client's drawing call: forwarded messages (SEEN) are not used */
   uint8_t seen_any;                 /* a forwarded message came (logged once) */
+  /* bmw-6wb: the driver's HUD button (C01 status on 82/00, first byte bit 0x40; seen in one F33 LCI): -1 not seen, 0 off, 1 on;
+   * when it came back (the HUD is drawn again 1.5 s later); whether it went off after being seen on */
+  int8_t hud_btn;
+  uint8_t hud_btn_off;
+  uint32_t hud_back_ms;
+  /* the BMW navigation's GPS (Vehicle 52/00 C17 status, about once a second; seen in one F33 LCI): the last one, its fix and speed,
+   * and the centimetres driven since the service started (the speeds summed over the time between two of them) */
+  uint32_t gps_ms, odo_cm;
+  uint16_t gps_spd;
+  uint8_t gps_fix;
+  int8_t pref_ctab;                 /* switch navi_color_table (bmw-6wb), as a table index 0..2; -1 none (the profile's table 0) */
+  uint8_t lane_cells;               /* switch lane_cells 1 (bmw-6wb, mini-f5x-hud; off by default): lanes into the unit's lane cells */
+  uint8_t mini_bar;                 /* switch mini_bar 1 (mini-f5x-hud, off by default): the distance bar 0x16 with its range 0..500 */
+  uint8_t mini;                     /* the family is mini-f5x-hud */
+  struct { uint16_t dst, n; uint8_t inst; uint32_t h, t; } txt_recent[24]; /* our last texts, 60 s (mini-f5x-hud, is_ours) */
+  uint32_t txt_recent_n;
 };
 
 /* most.c */
@@ -382,10 +418,13 @@ uint8_t most_bmp_colours(const struct most_ctx *c, const struct chs_profile_bitm
 /* bits kept of each channel (0xRGB) of a format 0x81 picture that no count cuts: the pref bmp_bits (888 = none), else the profile's
  * rgb_bits; 0 = all, and always 0 for other formats */
 uint16_t most_bmp_bits(const struct most_ctx *c, const struct chs_profile_bitmap *b);
+uint8_t most_tone(const struct most_ctx *c, const struct chs_profile_display *pd, uint8_t tone, int night); /* bmw-6wb table 2: HUD effect */
 uint8_t most_text_roles(struct most_ctx *c, struct most_term *t, uint8_t area);
 uint16_t most_bar_handle(struct most_ctx *c, struct most_term *t);
+uint8_t most_lane_rows(struct most_ctx *c, struct most_term *t); /* switch lane_cells: rows of the lane band, 0 none */
 void most_buffer(struct most_ctx *c, struct most_term *t, uint16_t *w, uint16_t *h, uint8_t *src);
 int most_pref_num(struct most_ctx *c, const char *key, uint32_t *v, unsigned max);
+uint8_t most_bmp_smooth(const struct most_ctx *c, const struct chs_profile_bitmap *b);
 int most_pref_word(struct most_ctx *c, const char *key, char *w, unsigned n);
 void most_set_profile(struct most_ctx *c, const struct chs_profile *p, uint8_t source, const char *why);
 void most_bind_terms(struct most_ctx *c);
@@ -409,12 +448,18 @@ uint8_t term_tx(const struct most_ctx *c, const struct most_term *t); /* type th
 uint8_t term_call_tx(const struct most_ctx *c, const struct most_term *t, uint8_t tx, uint8_t flags); /* most_mix applied */
 /* the type a C05 asked to go with `tx` goes with on this terminal: 2 or 4, never 0; -1 = it cannot go (type 2 does not carry pictures here) */
 int term_c05_tx(const struct most_term *t, uint8_t tx);
+int term_pics_up(const struct most_ctx *c, const struct most_term *t);                                    /* a C05 picture shown, going out or unanswered */
+uint8_t term_pic_tx(const struct most_ctx *c, const struct most_term *t, uint8_t tx); /* tx, or the pictures' type while one is up */
 /* every MOST message of the back end leaves through here; a C05 to 82/xx with term_c05_tx() applied (*tx: the type it went with).
  * MOST_SEND_REFUSED when the rule stops it, else the link's result. */
 int most_send(struct most_ctx *c, uint16_t dst, uint8_t fb, uint8_t inst, uint16_t fkt, uint8_t op, const uint8_t *d, uint32_t n,
               uint8_t *tx);
 void term_load_state(struct most_ctx *c, struct most_term *t);
 void term_take_learnt(struct most_ctx *c, struct most_term *t);
+int term_is_6wb_hud(const struct most_ctx *c, const struct most_term *t); /* bmw-6wb and the HUD's terminal 82/02 */
+/* factory.c: the driver's HUD button (bmw-6wb), the GPS for a warning's end */
+void factory_on_hud_button(struct most_ctx *c, uint8_t b0);
+void factory_on_gps(struct most_ctx *c, const uint8_t *d, uint32_t n);
 void term_use_map(struct most_ctx *c, struct most_term *t, const struct most_map *m, uint8_t how, const char *why);
 
 /* state files under $CLUSTERHUD_HOME/state */

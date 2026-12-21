@@ -81,7 +81,7 @@ static int payload_size(unsigned type)
     case CHS_M_HELLO: return sizeof(struct chs_m_hello);
     case CHS_M_BEAT: case CHS_M_BYE: case CHS_M_CAPS_REQ: return 0;
     case CHS_M_CLAIM: case CHS_M_RELEASE: case CHS_M_URGENT:
-    case CHS_M_AREA_REQ: case CHS_M_PROBE_REQ: return sizeof(struct chs_m_where);
+    case CHS_M_AREA_REQ: case CHS_M_PROBE_REQ: case CHS_M_OVERLAY_REQ: return sizeof(struct chs_m_where);
     case CHS_M_GUIDANCE: return sizeof(struct chs_guidance);
     case CHS_M_DRAW: return sizeof(struct chs_m_draw);
     case CHS_M_BITMAP: return sizeof(struct chs_m_bitmap);
@@ -152,7 +152,9 @@ static void on_request(const struct chs_hdr *h, const struct chs_addr *from, str
       break;
     case CHS_M_CLAIM: {
       const struct chs_m_where *w = &g_pl.where;
-      if (w->display >= CHS_DISPLAYS || w->area >= CHS_AREAS || w->kinds == 0 || (w->kinds & ~(uint8_t)KINDS_ALL)) rc = CHS_E_ARG;
+      if (w->display >= CHS_DISPLAYS || w->area >= CHS_AREAS || w->kinds == 0 || (w->kinds & ~(uint8_t)KINDS_ALL) ||
+          !chs_claim_flags_ok(w->kinds, w->flags))
+        rc = CHS_E_ARG;
       else rc = core_claim_check(s, w->display, w->area, w->kinds);
       if (rc == CHS_OK) rc = sess_claim(s, w);
       ipc_ack(from, sid, h->seq, rc, 0);
@@ -216,6 +218,20 @@ static void on_request(const struct chs_hdr *h, const struct chs_addr *from, str
       a.area = g_pl.where.area;
       core_area_info(a.display, a.area, &a.info);
       ipc_send(from, CHS_M_AREA, sid, h->seq, &a, sizeof a);
+      break;
+    }
+    case CHS_M_OVERLAY_REQ: {
+      struct chs_m_overlay o;
+      memset(&o, 0, sizeof o);
+      if (g_pl.where.display >= CHS_DISPLAYS || g_pl.where.area >= CHS_AREAS) {
+        ipc_ack(from, sid, h->seq, CHS_E_ARG, 0);
+        break;
+      }
+      o.display = g_pl.where.display;
+      o.area = g_pl.where.area;
+      rc = core_overlay_info(s, o.display, o.area, &o.info);
+      if (rc != CHS_OK) ipc_ack(from, sid, h->seq, rc, 0);
+      else ipc_send(from, CHS_M_OVERLAY, sid, h->seq, &o, sizeof o);
       break;
     }
     case CHS_M_PROBE_REQ:

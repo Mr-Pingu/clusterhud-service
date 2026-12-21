@@ -53,6 +53,7 @@
 #include "../src/profile/g30_high.c"
 #include "../src/profile/g30_mid.c"
 #include "../src/profile/rr_bo.c"
+#include "../src/profile/rr_nbt.c"
 #include "../src/profile/supra_mid.c"
 #include "../tests/most/link_fake.c"
 /* src/render's text coding and C05 built in; the fitting and the drawing helper are linked */

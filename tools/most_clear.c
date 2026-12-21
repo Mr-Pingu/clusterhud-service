@@ -33,6 +33,7 @@
 #include "../src/profile/g30_high.c"
 #include "../src/profile/g30_mid.c"
 #include "../src/profile/rr_bo.c"
+#include "../src/profile/rr_nbt.c"
 #include "../src/profile/supra_mid.c"
 /* src/render's text coding and C05 built in; the clear fits no drawing, so the fitting's weak stand-ins are enough (a real
  * src/render fitting linked in wins over them) */

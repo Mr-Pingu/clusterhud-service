@@ -12,6 +12,8 @@ nbtevo-carplay-advanced as a whole is published under PolyForm Noncommercial, an
 
 **Exception, decided by the maintainer for package G (0.5.10):** NBT-AAD's car-verified *observed values* (the picture-in-picture resource size and flags, the type-7 maneuver's field layout, the metadata row's bytes and the Screen window's title, format and z-order) may be read as a reference and written into `docs/PIP_MODELS.md` as facts. The code, its structure, names and comments are not read for copying: `src/backend/someip_pip/` is written here from those facts and the firmware.
 
+**Used with permission (NOTICE):** PirouetteFlip's BMW 6WB and HUD findings and drawing rules (github.com/PirouetteFlip/bmw-evo-id6-carplay-advanced-6wb, from a BMW F33 LCI) and shinjy0720's MINI fixes (github.com/shinjy0720/MINI-Custom-App-Installer, as that fork carries them). Their facts are written into `docs/FAMILIES.md` (marked "one F33 LCI" / "another build") and the code here is written from those facts. Not the G30 port that fork also carries, and not their pictures (pixel art).
+
 ## May move, by package
 
 | Package | Starts from (nbtevo-carplay-advanced unless said) |

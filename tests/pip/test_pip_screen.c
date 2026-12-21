@@ -20,6 +20,7 @@ static const char *(*fs_log)(void);
 static void (*fs_clear_log)(void);
 static uint8_t *(*fs_mem)(int);
 static int (*fs_posts)(void), (*fs_visible)(void), (*fs_windows)(void);
+static void (*fs_wm)(int, int);
 
 static char g_name[24], g_why[96];
 static uint8_t g_frame[PIP_FRAME_BYTES];
@@ -62,11 +63,12 @@ static void test_frames(void)
   setup(2, 800, 480, (int)stride, 0);
   CHECK(pip_out_open(g_name, sizeof g_name, g_why, sizeof g_why) == 1);
   for (i = 0; i < PIP_FRAME_BYTES; i++) g_frame[i] = (uint8_t)(i * 7u + (i >> 12));
+  pip_out_now(1000);
   fs_clear_log();
   CHECK(pip_out_begin(g_frame, 1) == 0);
   CHECK(!pip_out_busy());
-  CHECK(!strcmp(fs_log(), "win_get_pv 37;buf_get_pv b0 34;buf_get_iv b0 44;win_set_iv 54 1000;win_set_iv 51 1;"
-                          "post b0 1 0,0,800,480 0;"));
+  /* posted while still invisible (NBT-AAD's order): nothing else touched yet */
+  CHECK(!strcmp(fs_log(), "win_get_pv 37;buf_get_pv b0 34;buf_get_iv b0 44;post b0 1 0,0,800,480 0;"));
   if (!has("post b0")) fprintf(stderr, "  got %s\n", fs_log());
   m = fs_mem(0);
   for (y = 0; y < PIP_FRAME_H; y++) {
@@ -74,23 +76,48 @@ static void test_frames(void)
     for (i = 3200; i < stride; i++) if (m[stride * y + i] != 0xEE) pad_ok = 0;
   }
   CHECK(rows_ok && pad_ok);
-  CHECK(fs_visible() == 1 && fs_posts() == 1);
-  /* the second frame goes into the other buffer; the window is not touched again */
+  CHECK(fs_visible() == 0 && fs_posts() == 1);
+  /* before 200 ms nothing; after: the display checked, transparency, alpha, z-order, visible, then one flush */
+  fs_clear_log();
+  pip_out_now(1199);
+  pip_out_pump();
+  CHECK(fs_log()[0] == 0 && fs_visible() == 0);
+  pip_out_now(1200);
+  pip_out_pump();
+  CHECK(!strcmp(fs_log(), "win_get_pv 11;win_set_iv 46 0;win_set_iv 16 255;win_set_iv 54 1000;win_set_iv 51 1;flush 1;"));
+  if (!has("flush 1")) fprintf(stderr, "  got %s\n", fs_log());
+  CHECK(fs_visible() == 1);
+  /* the second frame goes into the other buffer; then the window is read back, nothing set while it is as made */
   g_frame[0] ^= 0xFF;
   fs_clear_log();
   CHECK(pip_out_begin(g_frame, 2) == 0);
-  CHECK(!strcmp(fs_log(), "win_get_pv 37;buf_get_pv b1 34;buf_get_iv b1 44;post b1 1 0,0,800,480 0;"));
+  CHECK(!strcmp(fs_log(), "win_get_pv 37;buf_get_pv b1 34;buf_get_iv b1 44;post b1 1 0,0,800,480 0;"
+                          "win_get_pv 11;win_get_iv 54;win_get_iv 51;"));
   CHECK(fs_mem(1)[0] == g_frame[0] && fs_mem(0)[0] != g_frame[0]);
-  pip_out_pump();                     /* nothing to do for the screen */
+  /* the window manager hid and moved it: set again and flushed */
+  fs_wm(0, 5);
+  fs_clear_log();
+  CHECK(pip_out_begin(g_frame, 3) == 0);
+  CHECK(has("win_get_iv 54;win_set_iv 54 1000;win_get_iv 51;win_set_iv 51 1;flush 1;") && fs_visible() == 1);
+  {
+    char rep[256];
+    pip_out_report(rep, sizeof rep);
+    CHECK(strstr(rep, "set again after the window manager 1 times") != 0);
+  }
   fs_clear_log();
   pip_out_hide();
-  CHECK(!strcmp(fs_log(), "win_set_iv 51 0;") && !fs_visible());
+  CHECK(!strcmp(fs_log(), "win_set_iv 51 0;flush 1;") && !fs_visible());
+  fs_clear_log();
   pip_out_hide();                     /* hidden already: no call */
-  CHECK(fs_log()[strlen("win_set_iv 51 0;")] == 0);
-  CHECK(pip_out_begin(g_frame, 3) == 0 && fs_visible() == 1);
+  CHECK(fs_log()[0] == 0);
+  /* shown again: the same order as the first time */
+  pip_out_now(5000);
+  CHECK(pip_out_begin(g_frame, 4) == 0 && fs_visible() == 0);
+  pip_out_now(5300);
+  CHECK(pip_out_begin(g_frame, 5) == 0 && fs_visible() == 1);
   pip_out_close();
   /* a frame after close is refused */
-  CHECK(pip_out_begin(g_frame, 4) == -1);
+  CHECK(pip_out_begin(g_frame, 6) == -1);
   /* an unpadded stride: one copy, the same bytes */
   setup(2, 800, 480, 3200, 0);
   CHECK(pip_out_open(g_name, sizeof g_name, g_why, sizeof g_why) == 1);
@@ -190,6 +217,7 @@ int main(int argc, char **argv)
   *(void **)&fs_posts = dlsym(h, "fake_screen_posts");
   *(void **)&fs_visible = dlsym(h, "fake_screen_visible");
   *(void **)&fs_windows = dlsym(h, "fake_screen_windows");
+  *(void **)&fs_wm = dlsym(h, "fake_screen_wm");
   if (!fs_config || !fs_log || !fs_clear_log || !fs_mem || !fs_posts || !fs_visible || !fs_windows) {
     fprintf(stderr, "the fake library lacks its control functions\n");
     return 2;

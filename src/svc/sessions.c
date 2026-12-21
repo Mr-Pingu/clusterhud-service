@@ -171,11 +171,14 @@ int sess_claim(struct svc_session *s, const struct chs_m_where *w)
   struct svc_area *ar;
   if (w->display >= CHS_DISPLAYS || w->area >= CHS_AREAS) return CHS_E_ARG;
   if (w->kinds == 0 || (w->kinds & ~(uint8_t)KINDS_ALL)) return CHS_E_ARG;
+  if (!chs_claim_flags_ok(w->kinds, w->flags)) return CHS_E_ARG; /* an overlay: a picture only, never extended (chs_wire.h) */
   ar = &s->area[w->display][w->area];
-  if (!ar->claimed) {
+  if (!ar->claimed || ((ar->flags ^ w->flags) & CHS_CLAIM_OVERLAY)) { /* new, or the other role: nothing told yet in this one */
     ar->preempted = 0;
-    ar->was_fresh = 0;
+    ar->ovl_shown = 0;
+    memset(&ar->ovl_canvas, 0, sizeof ar->ovl_canvas);
   }
+  if (!ar->claimed) ar->was_fresh = 0;
   ar->claimed = 1;
   ar->kinds = w->kinds;
   ar->flags = w->flags;
@@ -509,7 +512,9 @@ unsigned sess_build_claims(struct arb_claim *out, unsigned max, uint32_t now,
         c->kinds = ar->kinds;
         c->fresh = fresh;
         c->urgent = sess_urgency(s, (uint8_t)d, (uint8_t)a, now, uoff);
-        c->extended = (uint8_t)((fresh & CHS_KIND_BITMAP) && (ar->pic_flags & CHS_BMP_EXTENDED) ? 1 : 0);
+        c->overlay = (uint8_t)((ar->flags & CHS_CLAIM_OVERLAY) ? 1 : 0);
+        /* an overlay covers nothing whatever box its picture is placed against: its picture is clipped to the base's (rule 10) */
+        c->extended = (uint8_t)(!c->overlay && (fresh & CHS_KIND_BITMAP) && (ar->pic_flags & CHS_BMP_EXTENDED) ? 1 : 0);
         /* the near turn comes from the guidance data and applies to the session's GUIDANCE claim whatever kind shows there */
         /* only a real maneuver at a real distance: CHS_MAN_NONE (a bare text such as a track title) or CHS_DIST_NONE never */
         c->near = (uint8_t)(fresh && a == CHS_AREA_GUIDANCE && g_fresh(s, now) && s->g.state == CHS_NAV_ACTIVE &&

@@ -120,10 +120,34 @@ def colour_tables():
         ("mini-f5x-hud", "HUD"): both(hc.MINI_F5X["classic"]),
         # MINI digital: one map for both displays, day and night (the profile's HUD has no transport, so no table)
         ("mini-digital", "CLUSTER"): {"day": ints(hc.MINI_DIGITAL), "night": ints(hc.MINI_DIGITAL)},
-        # BMW 6WB: table 0 (coding 0 / 3 / blank), the cluster's and the HUD's own
+        # BMW 6WB: table 0 (coding 0 / 3 / blank), the cluster's and the HUD's own; the other tables: check_6wb_tables
         ("bmw-6wb", "CLUSTER"): both(hc.BMW_6WB[0]),
         ("bmw-6wb", "HUD"): both(hc.BMW_6WB_HUD[0]),
     }
+
+
+def check_6wb_tables(findings):
+    """bmw_6wb.c chs_bmw_6wb_palette: every table of both displays, one line each, against tools/hud_colours.py."""
+    spec = importlib.util.spec_from_file_location("hud_colours", HUD_COLOURS)
+    hc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hc)
+    path = os.path.join(ROOT, "src", "profile", "bmw_6wb.c")
+    rel = os.path.relpath(path, ROOT)
+    want = {"CLUSTER": hc.BMW_6WB, "HUD": hc.BMW_6WB_HUD}
+    seen = set()
+    with open(path, encoding="utf-8") as f:
+        for lineno, raw in enumerate(f, 1):
+            m = re.search(r"(\{[^}]*\}),\s*/\* (CLUSTER|HUD) table (\d) (day|night) \*/", raw)
+            if not m:
+                continue
+            got = palette_numbers(m.group(1))
+            cols = want[m.group(2)][int(m.group(3))][m.group(4)]
+            exp = [TRANSPARENT if c is None else int(c, 16) for c in cols]
+            if got != exp:
+                findings.append("%s:%d: %s table %s %s differs from tools/hud_colours.py" % (rel, lineno, m.group(2), m.group(3), m.group(4)))
+            seen.add((m.group(2), int(m.group(3)), m.group(4)))
+    if len(seen) != 12:
+        findings.append("%s: chs_bmw_6wb_palette has %d of the 12 table lines" % (rel, len(seen)))
 
 
 def palette_numbers(line):
@@ -226,6 +250,7 @@ def main():
     for key in sorted(set(tables) - seen):
         findings.append("src/profile: %s %s has no colour table, tools/hud_colours.py has one" % key)
     check_internal(sections, findings)
+    check_6wb_tables(findings)
     for finding in findings:
         print(finding)
     if findings:

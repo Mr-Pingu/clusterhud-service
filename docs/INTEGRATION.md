@@ -279,7 +279,7 @@ int fit_picture(chs_t *c, uint8_t display, uint8_t area, unsigned want_w, unsign
 
 Then send ARGB8888 pixels with `chs_bitmap(c, display, area, &(struct chs_bitmap){ .x = x, .y = y, .w = w, .h = h, .format = CHS_PIX_ARGB8888, .flags = flags, .pixels = rgba })`. `CHS_E_BUSY` only means the service has not read the previous picture from the shared file yet: drop this one and send whatever is newest at your next step, do not queue. While the unit is still sending an older picture the service takes yours anyway and keeps it as the one waiting (one waits, the newest replaces it, as with drawings); being busy is never reported as `REFUSED`. `bi.ms_per_picture` tells how often a picture can change; a car that takes 2 s per picture is not a video screen.
 
-**Colours are yours to choose.** `chs_bitmap.colours` (2..255) asks the service to median-cut the picture to that many colours before it codes it; 0 (or 1) sends the colours as given, converted to the unit's `native_format` (ARGB1555 keeps 32768; on a 6WB's ABGR8888 the service keeps 4096 by default, 4 bits a channel, pref `bmp_bits`). A count cuts 6WB pictures the same way as MINI ones since 0.5.11. Fewer colours make a smaller C05 on flat pictures but band smooth ones (the MINI F5x HUD, car 2026-12-09: a 248 x 116 map took about the same time in 8, 64, 128 colours and uncut, and 8 banded), so ask for a cut only for flat pictures, or cut yourself when you need a palette kept between pictures (as the CarPlay plugin's HUD map does) and send 0. A tester's pref `bmp_colours` overrides what you ask; `bi.colours` then says to how many (0: nothing forced, your count applies). The field was `reserved` up to 0.5.6, when the MINI profiles cut every picture to 8 colours; a client that zeroes the struct sends 0 there.
+**Colours are yours to choose.** `chs_bitmap.colours` (2..255) asks the service to median-cut the picture to that many colours before it codes it; 0 (or 1) sends the colours as given, converted to the unit's `native_format` (ARGB1555 keeps 32768; on a 6WB's ABGR8888 the service keeps 4096 by default, 4 bits a channel, pref `bmp_bits`, and smooths flat areas first, pref `bmp_smooth`). A count cuts 6WB pictures the same way as MINI ones since 0.5.11. Fewer colours make a smaller C05 on flat pictures but band smooth ones (the MINI F5x HUD, car 2026-12-09: a 248 x 116 map took about the same time in 8, 64, 128 colours and uncut, and 8 banded), so ask for a cut only for flat pictures, or cut yourself when you need a palette kept between pictures (as the CarPlay plugin's HUD map does) and send 0. A tester's pref `bmp_colours` overrides what you ask; `bi.colours` then says to how many (0: nothing forced, your count applies). The field was `reserved` up to 0.5.6, when the MINI profiles cut every picture to 8 colours; a client that zeroes the struct sends 0 there.
 
 ## Priority
 
@@ -422,6 +422,36 @@ int send_unit(chs_t *c, uint8_t display, const void *data, uint32_t bytes, uint3
 - One access unit per call; the first unit of a stream is a keyframe, preceded by a unit flagged `CHS_VID_CONFIG` if you send parameter sets separately. End the stream with `CHS_VID_END` to release the sink.
 - `CHS_E_BUSY` means the service has not taken the previous unit yet: never queue, drop frames up to the next keyframe (the listing does). On a car that shows paced bitmaps the service takes a unit now and then; sending at full frame rate only wastes your time.
 - Bulk data travels in a shared file in `/dev/shmem` (`PROTOCOL.md`, "Shared files"); the library does it for you.
+
+### An overlay (a picture over another app's)
+
+An app whose picture should go over whatever the area shows (a badge, a marker) instead of taking the area claims it as an overlay. The
+service makes one picture of the owner's (the **base**) and the overlays and sends that; the base app changes nothing.
+
+```c
+/* claim MAP as an overlay when the service can draw overlays, else as an ordinary claim */
+struct chs_caps k;
+uint32_t fl = 0;
+if (chs_caps(c, &k) == CHS_OK && (k.features & CHS_FEAT_OVERLAY))
+  fl = CHS_CLAIM_OVERLAY | CHS_CLAIM_ALONE | CHS_CLAIM_Z(1);   /* ALONE: shown by itself when nothing is under it */
+chs_claim(c, CHS_DISPLAY_HUD, CHS_AREA_MAP, CHS_KIND_BITMAP, fl);
+
+/* where to draw: the canvas is the box the picture is placed against and cut to */
+struct chs_overlay_info oi;
+if (chs_overlay_info(c, CHS_DISPLAY_HUD, CHS_AREA_MAP, &oi) == CHS_OK) {
+  /* oi.canvas: the base's picture box (on the MINI F5x HUD over the CarPlay map: -158, 0, 410 x 119), or the nominal box alone */
+}
+```
+
+- An overlay sends pictures with `chs_bitmap` as any app, in display coordinates, with transparent pixels where the base should show;
+  `CHS_BMP_FROM_RIGHT` / `CHS_BMP_FROM_BOTTOM` place it from the canvas's right / bottom edge. Only bitmaps; no `CHS_CLAIM_EXTENDED`.
+- Events carry `CHS_EVD_OVERLAY` in `detail` (`PROTOCOL.md`). A PREEMPTED with it means hidden for now (the base refuses overlays,
+  is urgent, the user switched it off, too many overlays): keep sending at your pace, the service shows the newest picture again by
+  itself. On CAPS_CHANGED with it, read `chs_overlay_info` again: the canvas moved.
+- `CHS_CLAIM_Z(n)`: among overlays a higher z is on top, after urgency and the user's `order_<display>_overlay`. A base app that must
+  stay plain claims with `CHS_CLAIM_NO_OVERLAY`; the user can do the same per app with `overlay_off_<app>`.
+- A service without `CHS_FEAT_OVERLAY` (older, or without the buffer) has no overlays: the listing then falls back to the ordinary
+  claim, which competes for the area as before.
 
 ## Shipping the service with your app
 

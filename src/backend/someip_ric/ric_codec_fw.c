@@ -20,6 +20,9 @@
  *             (ID_NONE, as for "no guiding element"), so the panel has no number and no unit; the CCP carries a distance
  *             beyond the first guiding-step threshold (the far step: never "at the maneuver"). The cluster's drawing of a
  *             description without a distance model is not checked in HMIEmu yet.
+ *   blank distance (ric_model.blank_dist, the picture-in-picture placeholder): the ManeuverDistance goes out with an empty
+ *             text (the string's BOM and NUL only) and A = 255 (the bar hidden), the unit and F as they are; the description
+ *             still names it, so the cluster keeps its guidance view and the guiding step the distance gives.
  *   LANES     nothing (the lane-arrow codes are not derived yet: lane_code is all RIC_UNMAPPED)
  *   CANCEL    0009 ManeuverListState with guidance state 0
  *
@@ -164,10 +167,10 @@ static int msg_distance(const struct ric_codec *c, const struct ric_model *m, ui
   char txt[DTM_MAX_CHARS + 1];
   uint16_t unit = m->dist_unit <= CHS_UNIT_YD ? c->unit_code[m->dist_unit] : RIC_UNMAPPED;
   if (unit == RIC_UNMAPPED) return -1;
-  dist_text(m, txt);
+  if (m->blank_dist) txt[0] = 0; else dist_text(m, txt);
   from = w_head(w, h, ID_DISTANCE, T_DISTANCE, 4u, &la); /* MaPkgBaseUnion 4: ManeuverDistance */
   w_model(w, ID_DISTANCE, T_DISTANCE);
-  w8(w, 0);                                              /* A */
+  w8(w, m->blank_dist ? 255u : 0u);                      /* A: the distance bar, 255 hidden (NBT-AAD's kombi.h) */
   wdbl(w, 0);                                            /* B: subtracted from the CCP's distance */
   arr = w_mark(w);                                       /* C: array of u8, empty */
   w_fix(w, arr, w->n);

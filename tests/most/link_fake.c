@@ -41,6 +41,7 @@ struct fake {
   uint16_t refuse_fkt;            /* refuse calls of this function ... */
   uint8_t refuse_n;               /* ... this many times (0xFF: always) */
   uint16_t refuse_h_lo, refuse_h_hi; /* refuse every call but ImageGetSize on handles lo..hi (handles a 6WB does not have) */
+  uint8_t hold_c05;               /* a picture's segment answers held until fake_release() (a unit slow to take the picture) */
   uint8_t mute_c04;               /* ImageGetSize not answered (a HUD that starts late) */
   uint8_t fail_send;              /* every call fails at the link (returns -1, nothing goes out) */
   uint8_t echo;                   /* our calls come back as the head unit's node 0x2000 sends them */
@@ -148,6 +149,10 @@ static void answer(struct fake *f, uint8_t inst, uint16_t fkt, const uint8_t *d,
     a[2] = 0;
     a[3] = d[7];
     fake_push(f, host, self, MOST_FB_HUD, inst, fkt, MOST_OP_RESULTACK, 1, a, 4);
+    if (f->hold_c05 && f->qn && f->nlate < 256) { /* into the held list */
+      f->late[f->nlate++] = f->q[(f->qh + f->qn - 1) & 511];
+      f->qn--;
+    }
     return;
   }
   fake_push(f, host, self, MOST_FB_HUD, inst, fkt, MOST_OP_RESULTACK, 1, d, n > 8 ? 8 : n);

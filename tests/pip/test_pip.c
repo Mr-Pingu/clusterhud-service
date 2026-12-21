@@ -14,6 +14,7 @@
 #include "ric.h"
 #include "ric_wire.h"
 #include "ric_session.h"
+#include "ric_sock.h"
 #include "../ric/fake_cluster.h"
 #include "../../src/backend/someip_pip/pip.h"
 #include "../../src/backend/someip_pip/pip_out.h"
@@ -37,9 +38,11 @@ static void tlog(int level, const char *fmt, ...)
 static uint32_t g_changed;
 static void on_changed(void *core, uint32_t what) { (void)core; g_changed |= what; }
 static const char *g_family = "g30-high";   /* the `family` pref; 0 = not set */
+static const char *g_source;                 /* the `source_addr` pref; 0 = not set */
 static int pref(const char *k, char *v, unsigned n)
 {
   if (!strcmp(k, "family") && g_family) { snprintf(v, n, "%s", g_family); return 0; }
+  if (!strcmp(k, "source_addr") && g_source) { snprintf(v, n, "%s", g_source); return 0; }
   return -1;
 }
 static const struct chs_env g_env = { now_ms, tlog, pref, on_changed, 0, 0 };
@@ -287,6 +290,30 @@ static uint32_t last_desc_element(void)
 
 static int count_method(uint16_t method) { return fake_count(&F, method); }
 
+/* the video resource (setResource of a type-2 model) the fake B006 received: the first one's index / how many */
+static int first_resource(void)
+{
+  int i;
+  for (i = 0; i < F.n; i++) if (F.msg[i].method == 0x0003 && F.msg[i].pl[8] == 0x02) return i;
+  return -1;
+}
+static int count_resources(void)
+{
+  int i, k = 0;
+  for (i = 0; i < F.n; i++) if (F.msg[i].method == 0x0003 && F.msg[i].pl[8] == 0x02) k++;
+  return k;
+}
+/* the payload holds s as UTF-16BE */
+static int has_utf16(const uint8_t *pl, uint32_t n, const char *s)
+{
+  uint32_t k = (uint32_t)strlen(s), i, j;
+  for (i = 0; i + 2u * k <= n; i++) {
+    for (j = 0; j < k && pl[i + 2u * j] == 0 && pl[i + 2u * j + 1u] == (uint8_t)s[j]; j++) {}
+    if (j == k) return 1;
+  }
+  return 0;
+}
+
 /* the upper word of guiding-step threshold k (0..3) of the last ManeuverState (000A, model type 22) the fake B006 received:
  * 0x408F4000 = 1000 m, 0x412E8480 = 1000 km, 0x40690000 = 200 m */
 static uint32_t last_threshold_hi(unsigned k)
@@ -300,6 +327,22 @@ static uint32_t last_threshold_hi(unsigned k)
     }
   }
   return 0xDEADBEEF;
+}
+
+/* the last ManeuverDistance (000A, model type 1D) the fake B006 received: its bar byte A (pl[22], 255 hidden) and the byte length
+ * of its text D (pl[35..38]: 4 = an empty text, the BOM and the NUL); -1 when none came */
+static int last_distance(int *bar, uint32_t *text_len)
+{
+  int i;
+  for (i = F.n - 1; i >= 0; i--) {
+    const struct fc_msg *m = &F.msg[i];
+    if (m->method == 0x000A && m->len >= 41 && m->pl[8] == 0x1D) {
+      *bar = m->pl[22];
+      *text_len = ((uint32_t)m->pl[35] << 24) | ((uint32_t)m->pl[36] << 16) | ((uint32_t)m->pl[37] << 8) | m->pl[38];
+      return 0;
+    }
+  }
+  return -1;
 }
 
 static void bars(uint32_t *px, unsigned w, unsigned h)
@@ -474,9 +517,11 @@ static void test_flow(void)
   /* B006: check, resource (the 800x480 backing), then the detailed maneuver with it - on the one connection */
   CHECK(count_method(0x0002) == 1 && fake_last(&F, 0x0002)->pl[8] == 0x02);
   CHECK(count_method(0x0003) >= 2);           /* road text + the video resource */
-  CHECK(fake_last(&F, 0x0003)->pl[8] == 0x02 && fake_last(&F, 0x0003)->pl[22] == 0x03 &&
-        fake_last(&F, 0x0003)->pl[23] == 0x20 && fake_last(&F, 0x0003)->pl[25] == 0xE0 &&
-        fake_last(&F, 0x0003)->pl[26] == 0x00 && fake_last(&F, 0x0003)->pl[27] == 0x01);
+  {
+    int r3 = first_resource();
+    CHECK(r3 >= 0 && F.msg[r3].pl[22] == 0x03 && F.msg[r3].pl[23] == 0x20 && F.msg[r3].pl[25] == 0xE0 &&
+          F.msg[r3].pl[26] == 0x00 && F.msg[r3].pl[27] == 0x01);
+  }
   CHECK(count_method(0x000B) == 1 && fake_last(&F, 0x000B)->pl[8] == 0x07 && fake_last(&F, 0x000B)->pl[16] == 6 &&
         fake_last(&F, 0x000B)->pl[35] == 0x02 && fake_last(&F, 0x000B)->pl[38] == 0x00);
   CHECK(last_desc_element() == PIP_JUNC_ID);   /* the description names the detailed maneuver */
@@ -484,14 +529,27 @@ static void test_flow(void)
    * its video input on; the fourth stays 200 m */
   CHECK(last_threshold_hi(2) == 0x412E8480u && last_threshold_hi(3) == 0x40690000u);
   {
-    int at_chk = -1, at_res = -1, at_att = -1;
-    for (i = n006; i < F.n; i++) {
+    /* NBT-AAD's order: create (our own controller), check, resource, initialize; the detailed maneuver naming the resource
+     * comes with the picture */
+    int at_cre = -1, at_chk = -1, at_res = -1, at_ini = -1, at_att = -1;
+    for (i = 0; i < F.n; i++) {
+      if (F.msg[i].method == 0x0001 && at_cre < 0) at_cre = i;
       if (F.msg[i].method == 0x0002 && at_chk < 0) at_chk = i;
       if (F.msg[i].method == 0x0003 && F.msg[i].pl[8] == 0x02 && at_res < 0) at_res = i;
+      if (F.msg[i].method == 0x0004 && at_ini < 0) at_ini = i;
       if (F.msg[i].method == 0x000B && at_att < 0) at_att = i;
     }
-    CHECK(at_chk >= 0 && at_chk < at_res && at_res < at_att); /* check, resource, then the detailed maneuver */
+    /* the sink answers before ric_create on this fake (both connect at once); were it later, check and resource would come
+     * with the picture, after initialize: both orders keep check < resource < detailed maneuver */
+    CHECK(at_cre >= 0 && at_cre < at_chk && at_chk < at_res && at_res < at_att && at_ini >= 0);
+    if (at_res > at_ini) fprintf(stderr, "note: the sink answered after ric_create in this run (resource after initialize)\n");
+    if (getenv("PIP_TEST_VERBOSE")) fprintf(stderr, "order: create %d check %d res %d init %d attach %d\n", at_cre, at_chk, at_res, at_ini, at_att);
+    CHECK(at_cre >= 0 && has_utf16(F.msg[at_cre].pl, F.msg[at_cre].len, "ICGuidanceController") &&
+          has_utf16(F.msg[at_cre].pl, F.msg[at_cre].len, "BMW AG"));
+    (void)n006;
   }
+  /* every socket was to leave from 160.48.199.120; not on this computer, so the unit's own address was taken and said */
+  CHECK(ric_sock_source() == PIP_PRODUCER_IP && ric_sock_source_missing() == 1);
   CHECK(F.accepted == 1);                      /* one shared B006 connection */
   /* the frame on the video port */
   CHECK(S.frames == 1 && S.fw == 800 && S.fh == 480 && S.dgrams == (PIP_FRAME_BYTES + 8191) / 8192);
@@ -517,7 +575,7 @@ static void test_flow(void)
   CHECK(P->video_start(g_pctx, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &v) == CHS_OK);
   pump(300);
   CHECK(count_method(0x000B) == 2 && fake_last(&F, 0x000B)->pl[35] == 0x02);
-  CHECK(fake_last(&F, 0x0003)->pl[22] == 0x03 && fake_last(&F, 0x0003)->pl[23] == 0x20); /* 800 */
+  CHECK(count_resources() == 1);   /* the 800x480 resource of this instance stays: only the detailed maneuver again */
   CHECK(S.frame[4] == 1 && S.frame[18] == 0x0F && S.frame[19] == 0xA2 && px_at(S.frame, 5, 1 + 200) == PIP_FILL && px_at(S.frame, 110, 1 + 200) == 0xFFFF0000u &&
         px_at(S.frame, 619, 1 + 200) == PIP_FILL);
   /* a still picture: same path */
@@ -569,6 +627,12 @@ static void test_no_guidance(void)
   pump(300);
   CHECK(last_desc_element() == PIP_JUNC_ID && count_method(0x000B) == 1);
   CHECK(S.frames >= 1 && S.frame[4] == 0);
+  /* the empty view's distance: an empty text and the bar hidden, so the map shows alone (NBT-AAD's cluster map) */
+  {
+    int bar = -1;
+    uint32_t tl = 0;
+    CHECK(last_distance(&bar, &tl) == 0 && bar == 255 && tl == 4);
+  }
   /* a still picture takes the same way */
   memset(&pic, 0, sizeof pic);
   pic.w = 320; pic.h = 240; pic.stride = 320 * 4; pic.argb = px;
@@ -580,14 +644,18 @@ static void test_no_guidance(void)
   /* an app's guidance comes and goes while the picture plays: the view stays */
   {
     struct chs_guidance g;
+    int bar = -1;
+    uint32_t tl = 0;
     guidance(&g, 300);
     CHECK(R->show_guidance(g_rctx, CHS_DISPLAY_HUD, &g) == CHS_OK);
     pump(300);
     CHECK(ric_session_guiding());
+    CHECK(last_distance(&bar, &tl) == 0 && bar == 0 && tl > 4);   /* the app's distance shows */
     g.state = CHS_NAV_INACTIVE;
     CHECK(R->show_guidance(g_rctx, CHS_DISPLAY_HUD, &g) == CHS_OK);
     pump(300);
     CHECK(ric_session_guiding() && last_desc_element() == PIP_JUNC_ID);
+    CHECK(last_distance(&bar, &tl) == 0 && bar == 255 && tl == 4); /* the empty view again */
   }
   /* the picture stops: the view goes (a cancel), the description no longer names the element */
   P->video_stop(g_pctx, CHS_DISPLAY_HUD, CHS_AREA_MAP);
@@ -642,6 +710,24 @@ static void test_factory(void)
 }
 
 /* without an output (no CHS_PIP_VIDEO on the computer) the area is installed but never available */
+/* the producer address: 160.48.199.120, or the pref source_addr (CarPlay Advanced: .121 when NBT-AAD is installed); not an address:
+   .120 again */
+static void test_source_pref(void)
+{
+  static const struct { const char *pref; uint32_t want; } c[] = {
+    { 0, 0xA030C778u }, { "160.48.199.121", 0xA030C779u }, { "160.48.199", 0xA030C778u }, { "1.2.3.4.5", 0xA030C778u },
+    { "160.48.199.256", 0xA030C778u }, { "10.0.0.1x", 0xA030C778u },
+  };
+  unsigned i;
+  for (i = 0; i < sizeof c / sizeof c[0]; i++) {
+    g_source = c[i].pref;
+    CHECK(P->open(&g_env, &g_pctx) == 0);
+    CHECK(ric_sock_source() == c[i].want);
+    P->close(g_pctx);
+  }
+  g_source = 0;
+}
+
 static void test_no_output(void)
 {
   struct chs_caps caps;
@@ -749,6 +835,7 @@ int main(void)
   test_no_guidance();
   test_factory();
   test_no_output();
+  test_source_pref();
   test_nonblocking();
   test_family_by_sink();
   factory_file(0);

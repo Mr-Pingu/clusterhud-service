@@ -19,7 +19,7 @@ struct arb_claim {
   uint8_t  urgent;        /* CHS_URGENT_* in force now (the core applies the 15 s limit and cool-down) */
   uint8_t  extended;      /* 1: its bitmap uses the extended box now */
   uint8_t  near;          /* 1: guidance with a maneuver inside the family's near distance */
-  uint8_t  reserved;
+  uint8_t  overlay;       /* 1: an overlay claim (CHS_CLAIM_OVERLAY): owns no area, skipped by every rule (rule 10 decides it) */
   uint32_t active_since;  /* ms when its content last went from none to fresh */
 };
 

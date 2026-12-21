@@ -94,6 +94,8 @@ struct chs {
   struct chs_area_info area[CHS_DISPLAYS * CHS_AREAS];
   struct q_state probe_q[CHS_DISPLAYS * CHS_AREAS];
   struct chs_bitmap_info probe[CHS_DISPLAYS * CHS_AREAS];
+  struct q_state ovl_q[CHS_DISPLAYS * CHS_AREAS];
+  struct chs_overlay_info ovl[CHS_DISPLAYS * CHS_AREAS];
   struct pref_st pref[PREFC];
   uint8_t  pref_next;
 
@@ -266,6 +268,18 @@ static void ask_where(struct chs *c, uint16_t type, uint8_t d, uint8_t a, struct
   q_sent(q, c->now);
 }
 
+/* OVERLAY_REQ needs the session (the answer is about this session's claim): only once there is one */
+static void ask_ovl(struct chs *c, uint8_t d, uint8_t a)
+{
+  struct chs_m_where m;
+  uint32_t i = (uint32_t)d * CHS_AREAS + a;
+  if (c->state != ST_READY) return;
+  memset(&m, 0, sizeof m);
+  m.display = d; m.area = a;
+  tx(c, CHS_M_OVERLAY_REQ, c->session, &m, sizeof m);
+  q_sent(&c->ovl_q[i], c->now);
+}
+
 static void ask_pref(struct chs *c, struct pref_st *p)
 {
   struct chs_m_pref m;
@@ -282,6 +296,7 @@ static void mark_stale(struct chs *c)
   for (i = 0; i < CHS_DISPLAYS * CHS_AREAS; i++) {
     if (c->area_q[i].valid) c->area_q[i].stale = 1; else c->area_q[i].asking = 0;
     if (c->probe_q[i].valid) c->probe_q[i].stale = 1; else c->probe_q[i].asking = 0;
+    if (c->ovl_q[i].valid) c->ovl_q[i].stale = 1; else c->ovl_q[i].asking = 0;
   }
 }
 
@@ -366,6 +381,10 @@ static void on_event(struct chs *c, const struct chs_m_event *m)
   if (epoch_changed(c, m->epoch)) return;
   push_event(c, m->ev.type, m->ev.display, m->ev.area, m->ev.detail, m->ev.app);
   if (m->ev.type == CHS_EV_CAPS_CHANGED) mark_stale(c);
+  else if ((m->ev.detail & CHS_EVD_OVERLAY) && where_ok(m->ev.display, m->ev.area)) { /* where the overlay stands changed */
+    uint32_t i = (uint32_t)m->ev.display * CHS_AREAS + m->ev.area;
+    if (c->ovl_q[i].valid) c->ovl_q[i].stale = 1;
+  }
 }
 
 static void on_datagram(struct chs *c, const uint8_t *buf, uint32_t n)
@@ -429,6 +448,18 @@ static void on_datagram(struct chs *c, const uint8_t *buf, uint32_t n)
     }
     break;
   }
+  case CHS_M_OVERLAY: {
+    struct chs_m_overlay m;
+    if (pl != sizeof m) return;
+    memcpy(&m, p, sizeof m);
+    if (where_ok(m.display, m.area)) {
+      uint32_t i = (uint32_t)m.display * CHS_AREAS + m.area;
+      m.info.base_app[sizeof m.info.base_app - 1] = 0;
+      c->ovl[i] = m.info;
+      c->ovl_q[i].valid = 1; c->ovl_q[i].asking = 0;
+    }
+    break;
+  }
   case CHS_M_PREF: {
     struct chs_m_pref m;
     uint32_t i;
@@ -482,6 +513,8 @@ static void tick(struct chs *c)
     uint8_t d = (uint8_t)(i >= CHS_AREAS), a = (uint8_t)(i - (d ? CHS_AREAS : 0));
     if (c->area_q[i].valid && c->area_q[i].stale) ask_where(c, CHS_M_AREA_REQ, d, a, &c->area_q[i]);
     if (c->probe_q[i].valid && c->probe_q[i].stale) ask_where(c, CHS_M_PROBE_REQ, d, a, &c->probe_q[i]);
+    if (c->ovl_q[i].valid && c->ovl_q[i].stale && c->claim[d][a].valid && (c->claim[d][a].flags & CHS_CLAIM_OVERLAY))
+      ask_ovl(c, d, a);
   }
 }
 
@@ -643,6 +676,7 @@ int chs_last_limit(chs_t *c, struct chs_limit *out)
 int chs_claim(chs_t *c, uint8_t display, uint8_t area, uint8_t kinds, uint32_t flags)
 {
   if (!c || !where_ok(display, area) || !kinds || (kinds & ~(uint8_t)KINDS_ALL)) return CHS_E_ARG;
+  if (!chs_claim_flags_ok(kinds, flags)) return CHS_E_ARG; /* the overlay flags' combinations (chs_wire.h) */
   tick(c);
   if (c->abi_err) return CHS_E_ABI;
   if (c->caps_q.valid) { /* the car is known: say no at once when it can never show */
@@ -653,8 +687,29 @@ int chs_claim(chs_t *c, uint8_t display, uint8_t area, uint8_t kinds, uint32_t f
   c->claim[display][area].valid = 1;
   c->claim[display][area].kinds = kinds;
   c->claim[display][area].flags = flags;
+  memset(&c->ovl_q[(uint32_t)display * CHS_AREAS + area], 0, sizeof c->ovl_q[0]); /* a new claim: ask afresh */
   send_where(c, CHS_M_CLAIM, display, area, kinds, 0, flags, 0);
   return status(c);
+}
+
+/* Overlays are not composited yet by any service (none sets CHS_FEAT_OVERLAY): the answer is the claim check and the feature bit.
+ * The request that fills the struct comes with the service's compositing (docs/COMPOSITING_PLAN.md, step 5). */
+int chs_overlay_info(chs_t *c, uint8_t display, uint8_t area, struct chs_overlay_info *out)
+{
+  uint32_t i;
+  if (!c || !out || !where_ok(display, area)) return CHS_E_ARG;
+  tick(c);
+  if (c->abi_err) return CHS_E_ABI;
+  if (!c->claim[display][area].valid || !(c->claim[display][area].flags & CHS_CLAIM_OVERLAY)) return CHS_E_NO_CLAIM;
+  c->caps_wanted = 1;
+  if (q_due(&c->caps_q, c->now, CAPS_MS)) ask_caps(c);
+  if (!c->caps_q.valid) return status(c) == CHS_E_NOSVC ? CHS_E_NOSVC : CHS_E_PENDING;
+  if (!(c->caps.features & CHS_FEAT_OVERLAY)) return CHS_E_UNSUPPORTED; /* an older service: the claim is an ordinary one there */
+  i = (uint32_t)display * CHS_AREAS + area;
+  if (q_due(&c->ovl_q[i], c->now, 0)) ask_ovl(c, display, area);
+  if (!c->ovl_q[i].valid) return status(c) == CHS_E_NOSVC ? CHS_E_NOSVC : CHS_E_PENDING;
+  *out = c->ovl[i];
+  return CHS_OK;
 }
 
 int chs_release(chs_t *c, uint8_t display, uint8_t area)

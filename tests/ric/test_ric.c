@@ -192,7 +192,7 @@ static void test_golden_frames(void)
   memcpy(exp + 16 + k, "\0\0\0\3\0\0\0\3\0\0\0\1", 12); k += 12;
   CHECK(k == 100);
   memcpy(exp, "\xB0\x06\x00\x01\x00\x00\x00\x6C\x43\x48\x00\x07\x01\x01\x00\x00", 16);
-  n = ric_pl_create(pl, sizeof pl);
+  n = ric_pl_create(pl, sizeof pl, 0);
   CHECK(n == 100);
   n = ric_frame(fr, sizeof fr, RIC_M_CREATE, 7, RIC_T_REQUEST, pl, n);
   CHECK(n == 116 && memcmp(fr, exp, 116) == 0);

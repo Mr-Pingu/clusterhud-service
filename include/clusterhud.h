@@ -97,6 +97,10 @@ enum {
                           picture only on this event never has one replace another in the service's queue. Older services send none. */
 };
 
+/* chs_event.detail of OWNED, PREEMPTED and RESUMED sent to an overlay claim (CHS_CLAIM_OVERLAY): this bit is set, the low bits say how
+ * it is shown (OWNED / RESUMED: CHS_OVL_SHOWN_*) or why it is hidden (PREEMPTED: CHS_OVL_WHY_*). Never set for an ordinary claim. */
+#define CHS_EVD_OVERLAY 0x80u
+
 struct chs_event {
   uint8_t type, display, area, detail;
   char    app[16];  /* PREEMPTED: the app that took the area. REFUSED: the call that
@@ -111,6 +115,10 @@ int chs_poll(chs_t *c, struct chs_event *ev);
 /* ---- what this car has and allows right now ---------------------------- */
 
 enum { CHS_SRC_MEASURED = 1, CHS_SRC_PROFILE = 2, CHS_SRC_GUESSED = 3 };
+
+/* chs_caps.features */
+#define CHS_FEAT_OVERLAY 0x01u /* overlay claims are composited over the base picture (docs/ARCHITECTURE.md, "Overlays"); without
+                                  it a service takes CHS_CLAIM_OVERLAY as an ordinary claim, so a client checks this bit first */
 enum { CHS_TRANSPORT_NONE = 0, CHS_TRANSPORT_MOST = 1, CHS_TRANSPORT_SOMEIP = 2 };
 
 struct chs_area_caps {
@@ -119,7 +127,8 @@ struct chs_area_caps {
   uint8_t available;   /* ... that can be drawn this moment */
   uint8_t owner_level; /* 0 factory, 1 an app, 255 nobody */
   uint8_t shares;      /* bit set of areas (1 << area) on this display that cannot be shown together with this one */
-  uint8_t reserved[3];
+  uint8_t overlays;    /* overlays (CHS_CLAIM_OVERLAY) drawn over this area's picture now; 0 from services without CHS_FEAT_OVERLAY */
+  uint8_t reserved[2];
   char    owner[16];   /* app id of the current owner, "" if none */
 };
 
@@ -142,7 +151,8 @@ struct chs_caps {
   char     family[24];  /* e.g. "mini-f5x-hud", "bmw-6wb", "g30-high", "generic-most" */
   char     firmware[24];/* head unit build as far as known, "" otherwise */
   uint8_t  night;       /* 1 night colours, 0 day, 255 unknown */
-  uint8_t  reserved[7];
+  uint8_t  features;    /* CHS_FEAT_*: what this service can do beyond the first release; older services leave 0 */
+  uint8_t  reserved[6];
   struct chs_display_caps display[CHS_DISPLAYS];
 };
 
@@ -175,7 +185,9 @@ struct chs_area_info {
   uint16_t refresh_ms;      /* time one average drawing takes to go out; a faster sender only loses drawings */
   uint8_t  colours;         /* entries used in palette[]: the unit's colour table for polygons (and
                                text where it colours text), index = chs_draw_poly.colour - 1 */
-  uint8_t  reserved[3];
+  uint8_t  lane_rows;       /* GUIDANCE: the bottom lane_rows rows of width x height are a band for lane pictures only (the unit's
+                               own lane cells; the arrow keeps arrow); 0 none. Older services leave 0 */
+  uint8_t  reserved[2];
   uint32_t palette_day[12];   /* 0x00RRGGBB per colour index, or with a CHS_COLOUR_* flag in the top byte */
   uint32_t palette_night[12];
   uint8_t  tone_day[3];     /* palette index each CHS_TONE_* maps to by day ... */
@@ -232,6 +244,19 @@ int chs_last_limit(chs_t *c, struct chs_limit *out);
 /* ---- claiming ---------------------------------------------------------- */
 
 #define CHS_CLAIM_EXTENDED 0x01u /* may use the extended bitmap box even if it covers other areas */
+
+/* Overlays (docs/ARCHITECTURE.md, "Overlays"; only where chs_caps.features has CHS_FEAT_OVERLAY). An overlay claim owns no area and
+ * takes part in no priority decision: its picture is drawn over the picture of whoever owns the area's surface (the area and the
+ * areas it shares a surface with, chs_area_caps.shares), with its alpha, clipped to that picture. Kinds: CHS_KIND_BITMAP only.
+ * A session's claim of an area is either an overlay or an ordinary one; an app that wants both opens a second session.
+ * Refused with CHS_E_ARG: OVERLAY with another kind, with CHS_CLAIM_EXTENDED or with CHS_CLAIM_NO_OVERLAY; ALONE or a z without
+ * OVERLAY. Other bits are not used and are ignored. */
+#define CHS_CLAIM_OVERLAY    0x02u /* drawn over the base picture of the area's surface; owns nothing */
+#define CHS_CLAIM_ALONE      0x04u /* with OVERLAY: shown also when the surface shows no base picture */
+#define CHS_CLAIM_NO_OVERLAY 0x08u /* on an ordinary claim: no overlay is drawn over this app's picture */
+#define CHS_CLAIM_Z(n)       (((uint32_t)(n) & 0xFFu) << 8) /* with OVERLAY: the app's place in the stack, 0 lowest, 255 highest;
+                                                               the user's order and urgency come first */
+#define CHS_CLAIM_Z_OF(flags) ((uint8_t)(((flags) >> 8) & 0xFFu))
 
 /* Says "I have content of these kinds for this area". Ownership is decided by
  * the service (factory, then urgency, then the user's order) and reported by
@@ -406,6 +431,11 @@ int chs_draw(chs_t *c, uint8_t display, uint8_t area, const struct chs_drawing *
 /* ---- bitmaps and video ------------------------------------------------- */
 
 #define CHS_BMP_EXTENDED 0x01u /* origin and size are meant against the extended box */
+/* Overlay pictures only (CHS_CLAIM_OVERLAY), ignored on others: x / y are measured from the right / bottom edge of the canvas
+ * (chs_overlay_info.canvas) to the picture's right / bottom edge, so a picture keeps its corner whether the base is nominal or
+ * extended. */
+#define CHS_BMP_FROM_RIGHT  0x02u
+#define CHS_BMP_FROM_BOTTOM 0x04u
 struct chs_bitmap {
   int16_t  x, y;        /* origin in the area, may be negative with CHS_BMP_EXTENDED */
   uint16_t w, h;
@@ -424,6 +454,34 @@ struct chs_bitmap {
  * picture yet; a picture taken while the unit still sends an older one waits
  * (the newest replaces it) and is never refused for that. */
 int chs_bitmap(chs_t *c, uint8_t display, uint8_t area, const struct chs_bitmap *b);
+
+/* An overlay's picture (CHS_CLAIM_OVERLAY) is sent with chs_bitmap() into the area it claimed. It is clipped to the canvas: the one
+ * place where the service crops a picture. Alpha 0 shows the base, 255 replaces it, values between blend. A picture outside the
+ * extended box is still CHS_E_TOO_BIG. */
+enum { CHS_OVL_HIDDEN = 0, CHS_OVL_SHOWN_OVER = 1, CHS_OVL_SHOWN_ALONE = 2 };
+enum {
+  CHS_OVL_WHY_NONE = 0,
+  CHS_OVL_WHY_NO_BASE,       /* the surface shows no picture and the claim has no CHS_CLAIM_ALONE */
+  CHS_OVL_WHY_BASE_REFUSES,  /* the base was claimed with CHS_CLAIM_NO_OVERLAY */
+  CHS_OVL_WHY_URGENT,        /* the base is lifted (HIGH, CRITICAL) above this overlay's level */
+  CHS_OVL_WHY_USER,          /* the user's switch overlay_off_<base app> or overlay_near_off */
+  CHS_OVL_WHY_FACTORY,       /* BMW's own output holds the display */
+  CHS_OVL_WHY_TOO_MANY,      /* more overlays on the surface than it takes; this one ranks lowest */
+  CHS_OVL_WHY_NOT_PICTURE    /* the base is not a picture (a drawing, or video into a sink) */
+};
+
+struct chs_overlay_info {
+  uint8_t  shown;           /* CHS_OVL_HIDDEN / SHOWN_OVER / SHOWN_ALONE */
+  uint8_t  why;             /* CHS_OVL_WHY_* while hidden */
+  uint8_t  base_area;       /* area of the base picture, 0xFF none */
+  uint8_t  rank;            /* 0 = top of the stack */
+  struct chs_box canvas;    /* the picture overlays are clipped to, in the area's coordinates; w == 0 none */
+  char     base_app[16];    /* "" none */
+};
+
+/* Where this session's overlay in display/area stands. CHS_E_UNSUPPORTED from a service without CHS_FEAT_OVERLAY (and until one
+ * answers), CHS_E_NO_CLAIM without an overlay claim there, CHS_E_PENDING before the service's first answer. */
+int chs_overlay_info(chs_t *c, uint8_t display, uint8_t area, struct chs_overlay_info *out);
 
 #define CHS_VID_KEYFRAME 0x01u
 #define CHS_VID_CONFIG   0x02u /* parameter sets only */

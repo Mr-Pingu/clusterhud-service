@@ -48,6 +48,7 @@ struct null_ctx {
   int8_t   night;                   /* clusterhud-null-night: -1 not known, 0 day, 1 night */
   uint8_t  measure;
   uint16_t draw_polys;              /* CHS_NULL_DRAW_POLYS, 0 = no extra limit */
+  uint16_t bmp_refuse;              /* CHS_NULL_BMP_REFUSE: the next this many bitmaps refused (CHS_E_TOO_BIG, bytes) */
   uint8_t  probe_state[CHS_DISPLAYS][CHS_AREAS]; /* 0 idle, 1 asked, 2 measured */
   uint8_t  probe_ticks[CHS_DISPLAYS][CHS_AREAS];
 };
@@ -156,6 +157,8 @@ static int null_open(const struct chs_env *env, void **ctx) {
   n->measure = (uint8_t)(s && s[0] == '1');
   s = getenv("CHS_NULL_DRAW_POLYS");
   n->draw_polys = (uint16_t)((s && *s) ? atoi(s) : 0);
+  s = getenv("CHS_NULL_BMP_REFUSE");
+  n->bmp_refuse = (uint16_t)((s && *s) ? atoi(s) : 0);
   if (!read_flag_file(n, "clusterhud-null-factory", n->factory))
     memcpy(n->factory, n->env_factory, sizeof n->factory);
   read_flag_file(n, "clusterhud-null-off", n->off);
@@ -412,6 +415,7 @@ static int null_show_bitmap(void *ctx, uint8_t d, uint8_t a, const struct chs_pi
   else if (p->y < by) { L.what = CHS_LIM_Y; L.limit = by; L.asked = p->y; }
   else if ((int)p->x + (int)p->w > bx + bw) { L.what = CHS_LIM_WIDTH; L.limit = bx + bw - p->x; L.asked = p->w; }
   else if ((int)p->y + (int)p->h > by + bh) { L.what = CHS_LIM_HEIGHT; L.limit = by + bh - p->y; L.asked = p->h; }
+  else if (n->bmp_refuse) { n->bmp_refuse--; L.what = CHS_LIM_BYTES; L.limit = 1; L.asked = (int32_t)(p->w * p->h); } /* a test's refusal */
   if (L.what) {
     if (lim) *lim = L;
     nlog(n, "bitmap_refused d=%u a=%u x=%d y=%d w=%u h=%u ext=%d limit=%u:%d asked=%d", d, a, p->x, p->y, p->w,

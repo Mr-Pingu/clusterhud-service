@@ -136,4 +136,14 @@ WEAK uint32_t chs_c05_delta32(const struct chs_picture *p, const uint32_t *base,
   memset(d, 0, sizeof *d);
   return 0;
 }
+int g_stub_smooth = -1, g_stub_bits = -1; /* what the last 0x81 picture was coded with (the stand-in's only) */
+WEAK int chs_c05_rle32s(const struct chs_picture *p, uint8_t colours, uint16_t rgb_bits, uint8_t smooth, uint8_t *out, uint32_t max,
+                        uint8_t *scratch)
+{
+  (void)colours;
+  (void)scratch;
+  g_stub_smooth = smooth;
+  g_stub_bits = rgb_bits;
+  return fake_c05(p, out, max);
+}
 #endif

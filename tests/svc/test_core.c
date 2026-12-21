@@ -1721,6 +1721,441 @@ static void t_covered(void)
   teardown();
 }
 
+/* ---- overlay claims (docs/COMPOSITING_PLAN.md steps 1-2): checked, recorded for the arbiter as overlays, own nothing ---------- */
+
+static int claim_f(struct client *c, int d, int a, int kinds, uint32_t flags)
+{
+  struct chs_m_where w;
+  memset(&w, 0, sizeof w);
+  w.display = (uint8_t)d;
+  w.area = (uint8_t)a;
+  w.kinds = (uint8_t)kinds;
+  w.flags = flags;
+  return cl_ack(c, CHS_M_CLAIM, &w, sizeof w);
+}
+
+/* a picture of one colour, w x h at x, y (opaque unless the colour says otherwise); returns the ACK code */
+static int send_pic(struct client *c, int d, int a, int x, int y, int w, int h, int flags, uint32_t frame, uint32_t colour)
+{
+  static uint32_t pix[410 * 119];
+  struct chs_m_bitmap m;
+  unsigned k;
+  for (k = 0; k < (unsigned)(w * h); k++) pix[k] = colour;
+  memset(&m, 0, sizeof m);
+  m.display = (uint8_t)d;
+  m.area = (uint8_t)a;
+  m.format = CHS_PIX_ARGB8888;
+  m.flags = (uint8_t)flags;
+  m.x = (int16_t)x;
+  m.y = (int16_t)y;
+  m.w = (uint16_t)w;
+  m.h = (uint16_t)h;
+  m.frame = frame;
+  m.bytes = (uint32_t)w * (uint32_t)h * 4u;
+  shm_put(c, d, a, frame, pix, m.bytes);
+  return cl_ack(c, CHS_M_BITMAP, &m, sizeof m);
+}
+
+/* OVERLAY_REQ: 1 and *out with an OVERLAY answer, else 0 and *rc the ACK code */
+static int ovl_info(struct client *c, int d, int a, struct chs_overlay_info *out, int *rc)
+{
+  struct chs_m_where w;
+  struct chs_m_overlay o;
+  struct chs_m_ack ack;
+  struct msg m;
+  uint32_t seq;
+  memset(&w, 0, sizeof w);
+  w.display = (uint8_t)d;
+  w.area = (uint8_t)a;
+  seq = cl_send(c, CHS_M_OVERLAY_REQ, &w, sizeof w);
+  *rc = 99999;
+  while (cl_take(c, CHS_M_OVERLAY, &m))
+    if (m.h.seq == seq) {
+      memcpy(&o, m.pl, sizeof o);
+      CHECK(o.display == d && o.area == a);
+      *out = o.info;
+      return 1;
+    }
+  while (cl_take(c, CHS_M_ACK, &m))
+    if (m.h.seq == seq) {
+      memcpy(&ack, m.pl, sizeof ack);
+      *rc = ack.code;
+    }
+  return 0;
+}
+
+static struct chs_caps caps_now(struct client *c)
+{
+  struct chs_caps k;
+  struct msg m;
+  uint32_t seq = cl_send(c, CHS_M_CAPS_REQ, 0, 0);
+  memset(&k, 0, sizeof k);
+  while (cl_take(c, CHS_M_CAPS, &m))
+    if (m.h.seq == seq) memcpy(&k, m.pl, sizeof k);
+  return k;
+}
+
+static void t_overlay_claims(void)
+{
+  struct client a, p;
+  struct chs_m_event e;
+  struct chs_overlay_info oi;
+  struct chs_caps k;
+  const struct arb_claim *ca, *cp;
+  int rc, n;
+  setup();
+  fk_display_all(0, CHS_DISPLAY_HUD);
+  start();
+  cl_open(&a, "map");
+  cl_open(&p, "badge");
+  CHECK(cl_hello(&a, "map"));
+  CHECK(cl_hello(&p, "badge"));
+  keepalive(&a);
+  keepalive(&p);
+  k = caps_now(&a);
+  CHECK(k.features & CHS_FEAT_OVERLAY); /* the composite buffer was made */
+  /* combinations the service refuses as the library does (chs_claim_flags_ok) */
+  CHECK_EQ(claim_f(&p, 1, CHS_AREA_MAP, CHS_KIND_DRAWING, CHS_CLAIM_OVERLAY), CHS_E_ARG);
+  CHECK_EQ(claim_f(&p, 1, CHS_AREA_MAP, CHS_KIND_BITMAP | CHS_KIND_VIDEO, CHS_CLAIM_OVERLAY), CHS_E_ARG);
+  CHECK_EQ(claim_f(&p, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, CHS_CLAIM_OVERLAY | CHS_CLAIM_EXTENDED), CHS_E_ARG);
+  CHECK_EQ(claim_f(&p, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, CHS_CLAIM_OVERLAY | CHS_CLAIM_NO_OVERLAY), CHS_E_ARG);
+  CHECK_EQ(claim_f(&p, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, CHS_CLAIM_ALONE), CHS_E_ARG);
+  CHECK_EQ(claim_f(&p, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, CHS_CLAIM_Z(1)), CHS_E_ARG);
+  CHECK(claim_of("badge", 1, CHS_AREA_MAP) == 0); /* none of them was stored */
+  CHECK(!ovl_info(&p, 1, CHS_AREA_MAP, &oi, &rc));
+  CHECK_EQ(rc, CHS_E_NO_CLAIM);
+  /* an overlay of an area the car cannot show pictures in: refused as any claim */
+  CHECK_EQ(claim_f(&p, 0, CHS_AREA_MAP, CHS_KIND_BITMAP, CHS_CLAIM_OVERLAY), CHS_E_UNSUPPORTED);
+  /* bits nobody defined are ignored */
+  CHECK_EQ(claim_f(&a, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, 0x10000000u), CHS_OK);
+  CHECK_EQ(send_pic(&a, 1, CHS_AREA_MAP, 0, 0, 8, 4, 0, 1, 0xFF111111u), CHS_OK);
+  CHECK(cl_take_event(&a, CHS_EV_OWNED, &e));
+  /* the badge as an overlay of the map: claimed, not yet a picture: nothing changes, nothing told */
+  CHECK_EQ(claim_f(&p, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, CHS_CLAIM_OVERLAY | CHS_CLAIM_ALONE | CHS_CLAIM_Z(9)), CHS_OK);
+  CHECK(ovl_info(&p, 1, CHS_AREA_MAP, &oi, &rc));
+  CHECK(oi.shown == CHS_OVL_HIDDEN && oi.why == CHS_OVL_WHY_NONE);
+  CHECK(oi.base_area == 0xFF && oi.canvas.w == 100 && oi.canvas.h == 60); /* not decided before its first picture: the nominal box */
+  CHECK(!cl_has_event(&p, CHS_EV_OWNED));
+  /* its picture: one composite in the base's box, the base's first pixel, the badge at (1, 1), the base told nothing */
+  n = fk_count("show_bitmap");
+  CHECK_EQ(send_pic(&p, 1, CHS_AREA_MAP, 1, 1, 2, 1, 0, 1, 0xFF222222u), CHS_OK);
+  CHECK_EQ(fk_count("show_bitmap"), n + 1);
+  CHECK_EQ(fk_count("0:show_bitmap d=1 a=2 8x4 x=0 y=0 px=ff111111"), 2);
+  CHECK(g_fk_pic_w == 8 && FK_PX(1, 1) == 0xFF222222u && FK_PX(2, 1) == 0xFF222222u && FK_PX(3, 1) == 0xFF111111u);
+  CHECK(cl_take_event(&p, CHS_EV_OWNED, &e));
+  CHECK_EQ(e.ev.detail, CHS_EVD_OVERLAY | CHS_OVL_SHOWN_OVER);
+  CHECK_EQ(e.ev.area, CHS_AREA_MAP);
+  CHECK_EQ(strcmp(e.ev.app, "map"), 0);
+  CHECK(!cl_has_event(&a, CHS_EV_PREEMPTED));
+  cp = claim_of("badge", 1, CHS_AREA_MAP);
+  ca = claim_of("map", 1, CHS_AREA_MAP);
+  CHECK(cp && ca && cp->overlay == 1 && cp->extended == 0 && ca->overlay == 0);
+  CHECK(ovl_info(&p, 1, CHS_AREA_MAP, &oi, &rc));
+  CHECK(oi.shown == CHS_OVL_SHOWN_OVER && oi.rank == 0 && oi.base_area == CHS_AREA_MAP && !strcmp(oi.base_app, "map"));
+  k = caps_now(&a);
+  CHECK_EQ(k.display[1].area[CHS_AREA_MAP].overlays, 1);
+  CHECK_EQ(strcmp(k.display[1].area[CHS_AREA_MAP].owner, "map"), 0); /* the base still owns the area */
+  /* the same pictures again: nothing new to send */
+  step_ms(200);
+  CHECK_EQ(fk_count("show_bitmap"), n + 1);
+  /* placed from the right edge: x 0 = flush right in the base's box, whatever its width */
+  CHECK_EQ(send_pic(&p, 1, CHS_AREA_MAP, 0, 0, 2, 1, CHS_BMP_FROM_RIGHT, 2, 0xFF333333u), CHS_OK);
+  CHECK(FK_PX(6, 0) == 0xFF333333u && FK_PX(7, 0) == 0xFF333333u && FK_PX(5, 0) == 0xFF111111u && FK_PX(1, 1) == 0xFF111111u);
+  /* a half-transparent overlay pixel is blended */
+  CHECK_EQ(send_pic(&p, 1, CHS_AREA_MAP, 0, 0, 1, 1, 0, 3, 0x80FFFFFFu), CHS_OK);
+  CHECK_EQ(FK_PX(0, 0), 0xFF888888u);
+  /* the base's box changes: the badge is told CAPS_CHANGED (detail CHS_EVD_OVERLAY) and the next pictures go in the new box */
+  cl_clear(&p);
+  CHECK_EQ(send_pic(&a, 1, CHS_AREA_MAP, -2, 0, 12, 4, 0, 2, 0xFF444444u), CHS_OK);
+  CHECK(cl_take_event(&p, CHS_EV_CAPS_CHANGED, &e));
+  CHECK(e.ev.detail == CHS_EVD_OVERLAY && e.ev.area == CHS_AREA_MAP);
+  CHECK(g_fk_pic_w == 12 && FK_PX(2, 0) == 0xFFA2A2A2u); /* display coordinates: x 0 is the third pixel of a box from -2 */
+  CHECK(ovl_info(&p, 1, CHS_AREA_MAP, &oi, &rc));
+  CHECK(oi.canvas.x == -2 && oi.canvas.w == 12);
+  /* the base refuses overlays: the badge is hidden and told why, the base drawn plain */
+  cl_clear(&p);
+  CHECK_EQ(claim_f(&a, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, CHS_CLAIM_NO_OVERLAY), CHS_OK);
+  step_ms(100);
+  CHECK(cl_take_event(&p, CHS_EV_PREEMPTED, &e));
+  CHECK_EQ(e.ev.detail, CHS_EVD_OVERLAY | CHS_OVL_WHY_BASE_REFUSES);
+  CHECK_EQ(strcmp(e.ev.app, "map"), 0);
+  CHECK_EQ(FK_PX(2, 0), 0xFF444444u);
+  CHECK_EQ(caps_now(&a).display[1].area[CHS_AREA_MAP].overlays, 0);
+  CHECK_EQ(claim_f(&a, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, 0), CHS_OK);
+  step_ms(100);
+  CHECK(cl_take_event(&p, CHS_EV_RESUMED, &e));
+  CHECK_EQ(e.ev.detail, CHS_EVD_OVERLAY | CHS_OVL_SHOWN_OVER);
+  CHECK_EQ(FK_PX(2, 0), 0xFFA2A2A2u);
+  /* the base goes: with CHS_CLAIM_ALONE the badge is shown by itself in the smallest box round it, inside the nominal box (the
+   * fake's 100 x 60 at 0, 0) */
+  cl_clear(&p);
+  CHECK_EQ(send_pic(&p, 1, CHS_AREA_MAP, 5, 6, 3, 2, 0, 4, 0xFF555555u), CHS_OK);
+  {
+    struct chs_m_where w;
+    memset(&w, 0, sizeof w);
+    w.display = 1;
+    w.area = CHS_AREA_MAP;
+    n = g_nlog;
+    CHECK_EQ(cl_ack(&a, CHS_M_RELEASE, &w, sizeof w), CHS_OK);
+  }
+  step_ms(100);
+  CHECK(fk_find_from(n, "clear d=1 a=2") >= 0);
+  CHECK(fk_find_from(n, "0:show_bitmap d=1 a=2 3x2 x=5 y=6 px=ff555555") > fk_find_from(n, "clear d=1 a=2"));
+  CHECK(cl_take_event(&p, CHS_EV_CAPS_CHANGED, &e)); /* from over a base to alone */
+  CHECK(!cl_has_event(&p, CHS_EV_PREEMPTED));
+  CHECK(ovl_info(&p, 1, CHS_AREA_MAP, &oi, &rc));
+  CHECK(oi.shown == CHS_OVL_SHOWN_ALONE && oi.base_area == 0xFF && oi.base_app[0] == 0);
+  CHECK(oi.canvas.x == 0 && oi.canvas.y == 0 && oi.canvas.w == 100 && oi.canvas.h == 60);
+  k = caps_now(&a);
+  CHECK(k.display[1].area[CHS_AREA_MAP].overlays == 1 && k.display[1].area[CHS_AREA_MAP].owner_level == 255);
+  /* the picture went out: every overlay drawn is told it may send the next one */
+  cl_clear(&p);
+  g_fk[0].env->changed(g_fk[0].env->core, CHS_CHG_PROBE);
+  step_ms(60);
+  CHECK(cl_take_event(&p, CHS_EV_BITMAP_FREE, &e));
+  CHECK_EQ(e.ev.detail, CHS_EVD_OVERLAY);
+  /* a picture partly outside the nominal box is cut to it */
+  CHECK_EQ(send_pic(&p, 1, CHS_AREA_MAP, -2, 58, 4, 4, 0, 5, 0xFF666666u), CHS_OK);
+  CHECK_EQ(fk_count("0:show_bitmap d=1 a=2 2x2 x=0 y=58 px=ff666666"), 1);
+  /* a base comes back: the alone picture is cleared first, then the composite in the base's box */
+  cl_clear(&p);
+  n = g_nlog;
+  CHECK_EQ(claim_f(&a, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, 0), CHS_OK);
+  CHECK_EQ(send_pic(&a, 1, CHS_AREA_MAP, 0, 50, 8, 10, 0, 3, 0xFF777777u), CHS_OK);
+  CHECK(fk_find_from(n, "clear d=1 a=2") >= 0);
+  CHECK(fk_find_from(n, "0:show_bitmap d=1 a=2 8x10 x=0 y=50") > fk_find_from(n, "clear d=1 a=2"));
+  CHECK(FK_PX(0, 8) == 0xFF666666u && FK_PX(2, 8) == 0xFF777777u);
+  CHECK(cl_take_event(&p, CHS_EV_CAPS_CHANGED, &e));
+  /* the badge's claim released: the base alone again, its own picture */
+  {
+    struct chs_m_where w;
+    memset(&w, 0, sizeof w);
+    w.display = 1;
+    w.area = CHS_AREA_MAP;
+    CHECK_EQ(cl_ack(&p, CHS_M_RELEASE, &w, sizeof w), CHS_OK);
+  }
+  step_ms(100);
+  CHECK(g_fk_pic_w == 8 && FK_PX(0, 8) == 0xFF777777u);
+  /* a second claim of the same area replaces the first: the badge as an ordinary claim competes for the area */
+  CHECK_EQ(claim_f(&p, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, 0), CHS_OK);
+  step_ms(100);
+  cp = claim_of("badge", 1, CHS_AREA_MAP);
+  CHECK(cp && cp->overlay == 0);
+  cl_close(&a);
+  cl_close(&p);
+  teardown();
+}
+
+/* the back end busy: the composite waits, and goes out once with the newest pictures */
+static void t_overlay_busy(void)
+{
+  struct client a, p;
+  int n;
+  setup();
+  fk_display_all(0, CHS_DISPLAY_HUD);
+  start();
+  cl_open(&a, "map");
+  cl_open(&p, "badge");
+  CHECK(cl_hello(&a, "map"));
+  CHECK(cl_hello(&p, "badge"));
+  keepalive(&a);
+  keepalive(&p);
+  CHECK_EQ(claim_f(&a, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, 0), CHS_OK);
+  CHECK_EQ(claim_f(&p, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, CHS_CLAIM_OVERLAY), CHS_OK);
+  CHECK_EQ(send_pic(&a, 1, CHS_AREA_MAP, 0, 0, 8, 4, 0, 1, 0xFF111111u), CHS_OK);
+  CHECK_EQ(send_pic(&p, 1, CHS_AREA_MAP, 0, 0, 1, 1, 0, 1, 0xFF220000u), CHS_OK);
+  n = fk_count("show_bitmap");
+  g_fk[0].busy = 1;
+  CHECK_EQ(send_pic(&p, 1, CHS_AREA_MAP, 0, 0, 1, 1, 0, 2, 0xFF230000u), CHS_OK);
+  CHECK_EQ(send_pic(&a, 1, CHS_AREA_MAP, 0, 0, 8, 4, 0, 2, 0xFF121212u), CHS_OK);
+  CHECK_EQ(send_pic(&p, 1, CHS_AREA_MAP, 0, 0, 1, 1, 0, 3, 0xFF240000u), CHS_OK); /* the client's rate is not the unit's */
+  step_ms(200);
+  CHECK_EQ(fk_count("show_bitmap"), n);
+  g_fk[0].busy = 0;
+  step_ms(100);
+  CHECK_EQ(fk_count("show_bitmap"), n + 1);
+  CHECK(FK_PX(0, 0) == 0xFF240000u && FK_PX(1, 0) == 0xFF121212u);
+  step_ms(200);
+  CHECK_EQ(fk_count("show_bitmap"), n + 1);
+  cl_close(&a);
+  cl_close(&p);
+  teardown();
+}
+
+/* two overlays: the higher z on top; the user's order beats z; an urgent one beats the order */
+static void t_overlay_stack(void)
+{
+  struct client a, p, q;
+  setup();
+  fk_display_all(0, CHS_DISPLAY_HUD);
+  start();
+  cl_open(&a, "map");
+  cl_open(&p, "marker");
+  cl_open(&q, "badge");
+  CHECK(cl_hello(&a, "map"));
+  CHECK(cl_hello(&p, "marker"));
+  CHECK(cl_hello(&q, "badge"));
+  keepalive(&a);
+  keepalive(&p);
+  keepalive(&q);
+  CHECK_EQ(claim_f(&a, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, 0), CHS_OK);
+  CHECK_EQ(send_pic(&a, 1, CHS_AREA_MAP, 0, 0, 8, 4, 0, 1, 0xFF111111u), CHS_OK);
+  CHECK_EQ(claim_f(&p, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, CHS_CLAIM_OVERLAY | CHS_CLAIM_Z(5)), CHS_OK);
+  CHECK_EQ(claim_f(&q, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, CHS_CLAIM_OVERLAY | CHS_CLAIM_Z(1)), CHS_OK);
+  CHECK_EQ(send_pic(&p, 1, CHS_AREA_MAP, 0, 0, 2, 2, 0, 1, 0xFF0000AAu), CHS_OK);
+  step_ms(20);
+  CHECK_EQ(send_pic(&q, 1, CHS_AREA_MAP, 1, 1, 2, 2, 0, 1, 0xFF0000BBu), CHS_OK); /* newer, but a lower z */
+  CHECK(FK_PX(1, 1) == 0xFF0000AAu && FK_PX(2, 2) == 0xFF0000BBu && FK_PX(0, 0) == 0xFF0000AAu);
+  CHECK_EQ(cl_pref_set(&a, "order_hud_overlay", "badge"), CHS_OK);
+  step_ms(100);
+  CHECK_EQ(FK_PX(1, 1), 0xFF0000BBu);
+  {
+    struct chs_m_where w;
+    memset(&w, 0, sizeof w);
+    w.display = 1;
+    w.area = CHS_AREA_MAP;
+    w.level = CHS_URGENT_HIGH;
+    w.ms = 5000;
+    CHECK_EQ(cl_ack(&p, CHS_M_URGENT, &w, sizeof w), CHS_OK);
+  }
+  step_ms(100);
+  CHECK_EQ(FK_PX(1, 1), 0xFF0000AAu);
+  cl_close(&a);
+  cl_close(&p);
+  cl_close(&q);
+  teardown();
+}
+
+/* factory output: overlays are told FACTORY like every claimant, not PREEMPTED, and RESUMED after it */
+static void t_overlay_factory(void)
+{
+  struct client a, p;
+  struct chs_m_event e;
+  setup();
+  fk_display_all(0, CHS_DISPLAY_HUD);
+  start();
+  cl_open(&a, "map");
+  cl_open(&p, "badge");
+  CHECK(cl_hello(&a, "map"));
+  CHECK(cl_hello(&p, "badge"));
+  keepalive(&a);
+  keepalive(&p);
+  CHECK_EQ(claim_f(&a, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, 0), CHS_OK);
+  CHECK_EQ(send_pic(&a, 1, CHS_AREA_MAP, 0, 0, 8, 4, 0, 1, 0xFF111111u), CHS_OK);
+  CHECK_EQ(claim_f(&p, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, CHS_CLAIM_OVERLAY), CHS_OK);
+  CHECK_EQ(send_pic(&p, 1, CHS_AREA_MAP, 0, 0, 1, 1, 0, 1, 0xFF222222u), CHS_OK);
+  CHECK(cl_take_event(&p, CHS_EV_OWNED, &e));
+  g_fk[0].factory[1] = 1;
+  step_ms(100);
+  CHECK(cl_take_event(&p, CHS_EV_FACTORY, &e));
+  CHECK(!cl_has_event(&p, CHS_EV_PREEMPTED));
+  g_fk[0].factory[1] = 0;
+  step_ms(100);
+  CHECK(cl_take_event(&p, CHS_EV_RESUMED, &e));
+  CHECK_EQ(e.ev.detail, CHS_EVD_OVERLAY | CHS_OVL_SHOWN_OVER);
+  CHECK_EQ(FK_PX(0, 0), 0xFF222222u);
+  cl_close(&a);
+  cl_close(&p);
+  teardown();
+}
+
+/* the user's switches: overlay_off_<base app> and overlay_near_off */
+static void t_overlay_switches(void)
+{
+  struct client a, p;
+  struct chs_m_event e;
+  struct chs_overlay_info oi;
+  int rc;
+  setup();
+  fk_display_all(0, CHS_DISPLAY_HUD);
+  start();
+  cl_open(&a, "map");
+  cl_open(&p, "badge");
+  CHECK(cl_hello(&a, "map"));
+  CHECK(cl_hello(&p, "badge"));
+  keepalive(&a);
+  keepalive(&p);
+  CHECK_EQ(claim_f(&a, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, 0), CHS_OK);
+  CHECK_EQ(claim_f(&a, 1, CHS_AREA_GUIDANCE, CHS_KIND_GUIDANCE, 0), CHS_OK);
+  CHECK_EQ(send_pic(&a, 1, CHS_AREA_MAP, 0, 0, 8, 4, 0, 1, 0xFF111111u), CHS_OK);
+  CHECK_EQ(claim_f(&p, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, CHS_CLAIM_OVERLAY), CHS_OK);
+  CHECK_EQ(send_pic(&p, 1, CHS_AREA_MAP, 0, 0, 1, 1, 0, 1, 0xFF222222u), CHS_OK);
+  CHECK(cl_take_event(&p, CHS_EV_OWNED, &e));
+  CHECK_EQ(cl_pref_set(&a, "overlay_off_map", "1"), CHS_OK);
+  step_ms(100);
+  CHECK(cl_take_event(&p, CHS_EV_PREEMPTED, &e));
+  CHECK_EQ(e.ev.detail, CHS_EVD_OVERLAY | CHS_OVL_WHY_USER);
+  CHECK_EQ(FK_PX(0, 0), 0xFF111111u);
+  CHECK(ovl_info(&p, 1, CHS_AREA_MAP, &oi, &rc));
+  CHECK(oi.shown == CHS_OVL_HIDDEN && oi.why == CHS_OVL_WHY_USER && oi.base_area == CHS_AREA_MAP);
+  CHECK_EQ(cl_pref_set(&a, "overlay_off_map", ""), CHS_OK);
+  step_ms(100);
+  CHECK(cl_take_event(&p, CHS_EV_RESUMED, &e));
+  /* a near turn of the base's own guidance: nothing by default, hidden with overlay_near_off */
+  CHECK_EQ(cl_guidance(&a, CHS_NAV_ACTIVE, 100, "Main Street"), CHS_OK);
+  step_ms(100);
+  CHECK(!cl_has_event(&p, CHS_EV_PREEMPTED));
+  CHECK_EQ(cl_pref_set(&a, "overlay_near_off", "1"), CHS_OK);
+  step_ms(100);
+  CHECK(cl_take_event(&p, CHS_EV_PREEMPTED, &e));
+  CHECK_EQ(e.ev.detail, CHS_EVD_OVERLAY | CHS_OVL_WHY_USER);
+  cl_close(&a);
+  cl_close(&p);
+  teardown();
+}
+
+static int send_video(struct client *c, int d, int a, int codec, int flags, int w, int h, uint32_t frame, const void *data, uint32_t bytes);
+/* video shown as paced bitmaps is a base: each frame a composite, and an overlay change drawn with the last frame */
+static void t_overlay_video(void)
+{
+  struct client a, p;
+  static uint32_t frame[100 * 60];
+  int n;
+  setup();
+  g_fk[0].probe_video = 2;
+  fk_display_all(0, CHS_DISPLAY_HUD);
+  start();
+  cl_open(&a, "video");
+  cl_open(&p, "badge");
+  CHECK(cl_hello(&a, "video"));
+  CHECK(cl_hello(&p, "badge"));
+  keepalive(&a);
+  keepalive(&p);
+  CHECK_EQ(cl_claim(&a, 1, CHS_AREA_MAP, CHS_KIND_VIDEO), CHS_OK);
+  CHECK_EQ(claim_f(&p, 1, CHS_AREA_MAP, CHS_KIND_BITMAP, CHS_CLAIM_OVERLAY), CHS_OK);
+  memset(frame, 0x20, sizeof frame);
+  CHECK_EQ(send_video(&a, 1, 2, CHS_CODEC_RAW_BGRA, 0, 100, 60, 1, frame, sizeof frame), CHS_OK);
+  CHECK_EQ(FK_PX(10, 10), 0xFF202020u);
+  /* the badge's picture: drawn with the last frame at once */
+  n = fk_count("show_bitmap");
+  CHECK_EQ(send_pic(&p, 1, CHS_AREA_MAP, 10, 10, 2, 2, 0, 1, 0xFF0000CCu), CHS_OK);
+  step_ms(60);
+  CHECK_EQ(fk_count("show_bitmap"), n + 1);
+  CHECK(FK_PX(10, 10) == 0xFF0000CCu && FK_PX(12, 10) == 0xFF202020u);
+  /* a new frame: composed again */
+  memset(frame, 0x30, sizeof frame);
+  CHECK_EQ(send_video(&a, 1, 2, CHS_CODEC_RAW_BGRA, 0, 100, 60, 2, frame, sizeof frame), CHS_OK);
+  CHECK(FK_PX(10, 10) == 0xFF0000CCu && FK_PX(12, 10) == 0xFF303030u);
+  /* nothing new: nothing sent */
+  n = fk_count("show_bitmap");
+  step_ms(200);
+  CHECK_EQ(fk_count("show_bitmap"), n);
+  /* the overlay goes: the last frame by itself */
+  {
+    struct chs_m_where w;
+    memset(&w, 0, sizeof w);
+    w.display = 1;
+    w.area = CHS_AREA_MAP;
+    CHECK_EQ(cl_ack(&p, CHS_M_RELEASE, &w, sizeof w), CHS_OK);
+  }
+  step_ms(60);
+  CHECK_EQ(fk_count("show_bitmap"), n + 1);
+  CHECK_EQ(FK_PX(10, 10), 0xFF303030u);
+  cl_close(&a);
+  cl_close(&p);
+  teardown();
+}
+
 /* ---- video where the back end has no sink: decoded and shown as paced bitmaps ----------------------------------- */
 
 static int send_video(struct client *c, int d, int a, int codec, int flags, int w, int h, uint32_t frame, const void *data, uint32_t bytes)
@@ -2103,7 +2538,13 @@ int main(void)
   t_video();
   t_nominal_only();
   t_covered();
+  t_overlay_claims();
+  t_overlay_busy();
+  t_overlay_stack();
+  t_overlay_factory();
+  t_overlay_switches();
   t_video_bitmaps();
+  t_overlay_video();
   t_caps_probe();
   t_prefs_state();
   t_sigpipe();

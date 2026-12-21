@@ -184,7 +184,10 @@ static void sizes(void)
   CHECK(sizeof(struct chs_m_bitmap) == 28);
   CHECK(sizeof(struct chs_m_video) == 20);
   CHECK(sizeof(struct chs_m_pref) == 192);
+  CHECK(sizeof(struct chs_m_overlay) == 32);
   CHECK(sizeof(struct chs_shm_hdr) == 16);
+  CHECK(sizeof(struct chs_area_caps) == 24);    /* overlays and features took reserved bytes: nothing moved */
+  CHECK(sizeof(struct chs_overlay_info) == 28);
 }
 
 static void t_hello_heartbeat(void)
@@ -1013,6 +1016,114 @@ static void t_abi(void)
   fk_stop(&f);
 }
 
+/* Overlay claims (docs/COMPOSITING_PLAN.md steps 1-2): the flag combinations are checked before anything is sent, a valid claim
+ * goes out with its flags (z in bits 8-15), and chs_overlay_info says no while the service lacks CHS_FEAT_OVERLAY. */
+static void t_overlay(void)
+{
+  struct fake f;
+  struct msg m;
+  struct chs_m_where wh;
+  struct chs_caps caps;
+  struct chs_overlay_info oi;
+  const uint8_t H = CHS_DISPLAY_HUD, M = CHS_AREA_MAP, B = CHS_KIND_BITMAP;
+  fk_start(&f);
+  CHECK(connect_client(&f, "badge", 7, 0x21));
+  fk_flush(&f);
+  CHECK(chs_claim(f.c, H, M, CHS_KIND_DRAWING, CHS_CLAIM_OVERLAY) == CHS_E_ARG);
+  CHECK(chs_claim(f.c, H, M, B | CHS_KIND_VIDEO, CHS_CLAIM_OVERLAY) == CHS_E_ARG);
+  CHECK(chs_claim(f.c, H, M, B, CHS_CLAIM_OVERLAY | CHS_CLAIM_EXTENDED) == CHS_E_ARG);
+  CHECK(chs_claim(f.c, H, M, B, CHS_CLAIM_OVERLAY | CHS_CLAIM_NO_OVERLAY) == CHS_E_ARG);
+  CHECK(chs_claim(f.c, H, M, B, CHS_CLAIM_ALONE) == CHS_E_ARG);
+  CHECK(chs_claim(f.c, H, M, B, CHS_CLAIM_Z(3)) == CHS_E_ARG);
+  CHECK(!fk_recv(&f, 50, &m)); /* nothing went out for the refused ones */
+  CHECK(chs_overlay_info(f.c, H, M, &oi) == CHS_E_NO_CLAIM);
+  CHECK(chs_claim(f.c, H, M, B, CHS_CLAIM_OVERLAY | CHS_CLAIM_ALONE | CHS_CLAIM_Z(200)) == CHS_OK);
+  CHECK(fk_want(&f, CHS_M_CLAIM, WAIT, &m));
+  memcpy(&wh, m.pl, sizeof wh);
+  CHECK(wh.display == H && wh.area == M && wh.kinds == B);
+  CHECK(wh.flags == (CHS_CLAIM_OVERLAY | CHS_CLAIM_ALONE | (200u << 8)));
+  CHECK(CHS_CLAIM_Z_OF(wh.flags) == 200);
+  CHECK(chs_claim(f.c, H, CHS_AREA_SIDE, B, CHS_CLAIM_NO_OVERLAY) == CHS_OK); /* a base that refuses overlays */
+  CHECK(chs_overlay_info(f.c, H, CHS_AREA_SIDE, &oi) == CHS_E_NO_CLAIM);   /* not an overlay claim */
+  CHECK(chs_overlay_info(f.c, 9, M, &oi) == CHS_E_ARG);
+  /* before the caps: pending; with caps from a service without the feature: unsupported */
+  CHECK(chs_overlay_info(f.c, H, M, &oi) == CHS_E_PENDING);
+  CHECK(fk_want(&f, CHS_M_CAPS_REQ, WAIT, &m));
+  memset(&caps, 0, sizeof caps);
+  caps.size = sizeof caps;
+  caps.display[H].installed = 1;
+  caps.display[H].area[M].installed = caps.display[H].area[M].allowed = B;
+  fk_send(&f, CHS_M_CAPS, 0, m.h.seq, &caps, sizeof caps);
+  pump(f.c, 30);
+  CHECK(chs_overlay_info(f.c, H, M, &oi) == CHS_E_UNSUPPORTED);
+  fk_stop(&f);
+
+  /* a service with the feature: asked with the session, cached, asked again after an event about it */
+  fk_start(&f);
+  CHECK(connect_client(&f, "badge", 7, 0x21));
+  fk_flush(&f);
+  CHECK(chs_claim(f.c, H, M, B, CHS_CLAIM_OVERLAY) == CHS_OK);
+  CHECK(fk_want(&f, CHS_M_CLAIM, WAIT, &m));
+  CHECK(chs_overlay_info(f.c, H, M, &oi) == CHS_E_PENDING);
+  CHECK(fk_want(&f, CHS_M_CAPS_REQ, WAIT, &m));
+  caps.features = CHS_FEAT_OVERLAY;
+  fk_send(&f, CHS_M_CAPS, 0, m.h.seq, &caps, sizeof caps);
+  pump(f.c, 30);
+  CHECK(chs_overlay_info(f.c, H, M, &oi) == CHS_E_PENDING);
+  CHECK(fk_want(&f, CHS_M_OVERLAY_REQ, WAIT, &m));
+  CHECK(m.h.session == 0x21);
+  memcpy(&wh, m.pl, sizeof wh);
+  CHECK(wh.display == H && wh.area == M);
+  {
+    struct chs_m_overlay o;
+    struct chs_m_event ev;
+    memset(&o, 0, sizeof o);
+    o.display = H;
+    o.area = M;
+    o.info.shown = CHS_OVL_SHOWN_OVER;
+    o.info.base_area = M;
+    o.info.canvas.x = -158;
+    o.info.canvas.w = 410;
+    o.info.canvas.h = 119;
+    memcpy(o.info.base_app, "carplay-map-0123456789", sizeof o.info.base_app); /* no terminating 0: the library adds it */
+    fk_send(&f, CHS_M_OVERLAY, 0x21, m.h.seq, &o, sizeof o);
+    pump(f.c, 30);
+    CHECK(chs_overlay_info(f.c, H, M, &oi) == CHS_OK);
+    CHECK(oi.shown == CHS_OVL_SHOWN_OVER && oi.base_area == M && oi.canvas.x == -158 && oi.canvas.w == 410);
+    CHECK(strlen(oi.base_app) == 15 && !memcmp(oi.base_app, "carplay-map-012", 15));
+    CHECK(!fk_recv(&f, 50, &m)); /* answered from the cache */
+    CHECK(chs_overlay_info(f.c, H, M, &oi) == CHS_OK);
+    /* the overlay is hidden: an event with CHS_EVD_OVERLAY, the library asks again, the old answer stands meanwhile */
+    memset(&ev, 0, sizeof ev);
+    ev.ev.type = CHS_EV_PREEMPTED;
+    ev.ev.display = H;
+    ev.ev.area = M;
+    ev.ev.detail = CHS_EVD_OVERLAY | CHS_OVL_WHY_BASE_REFUSES;
+    fk_send(&f, CHS_M_EVENT, 0x21, 0, &ev, sizeof ev);
+    pump(f.c, 30);
+    CHECK(fk_want(&f, CHS_M_OVERLAY_REQ, WAIT, &m));
+    CHECK(chs_overlay_info(f.c, H, M, &oi) == CHS_OK && oi.shown == CHS_OVL_SHOWN_OVER);
+    o.info.shown = CHS_OVL_HIDDEN;
+    o.info.why = CHS_OVL_WHY_BASE_REFUSES;
+    fk_send(&f, CHS_M_OVERLAY, 0x21, m.h.seq, &o, sizeof o);
+    pump(f.c, 30);
+    CHECK(chs_overlay_info(f.c, H, M, &oi) == CHS_OK && oi.shown == CHS_OVL_HIDDEN && oi.why == CHS_OVL_WHY_BASE_REFUSES);
+    /* an event without the bit asks nothing */
+    ev.ev.detail = 0;
+    fk_send(&f, CHS_M_EVENT, 0x21, 0, &ev, sizeof ev);
+    pump(f.c, 30);
+    CHECK(!fk_recv(&f, 50, &m) || m.h.type != CHS_M_OVERLAY_REQ);
+    /* an answer of the wrong size is dropped */
+    fk_send(&f, CHS_M_OVERLAY, 0x21, 0, &o, sizeof o - 1);
+    pump(f.c, 30);
+    CHECK(chs_overlay_info(f.c, H, M, &oi) == CHS_OK && oi.why == CHS_OVL_WHY_BASE_REFUSES);
+    /* claimed again: asked afresh */
+    CHECK(chs_claim(f.c, H, M, B, CHS_CLAIM_OVERLAY | CHS_CLAIM_Z(2)) == CHS_OK);
+    CHECK(chs_overlay_info(f.c, H, M, &oi) == CHS_E_PENDING);
+  }
+  fk_stop(&f);
+}
+
 int main(void)
 {
   char tmpl[256];
@@ -1038,6 +1149,7 @@ int main(void)
   t_spawn_nosvc();
   t_spawn_fds();
   t_abi();
+  t_overlay();
 
   { char cmd[300]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", shmdir); if (system(cmd)) {} }
   printf("%d checks, %d failed\n", checks, fails);

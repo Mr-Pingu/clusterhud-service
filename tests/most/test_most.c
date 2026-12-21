@@ -744,6 +744,13 @@ static void t_registry(void)
   /* the HUD's box: (88,12)-(144,82) of the plane */
   STUB(count("02 t0 21d:001f0000030300580052") == 1);
   CHECK(count("02 t0 21d:001f000003") == 1); /* the HUD plane drawn, in kind 3 */
+  /* 0.5.20 (nbtevo-carplay-advanced 1.5.5): the road-icon slots 0x18 / 0x19 hidden before the street, on both terminals */
+  CHECK(count("00 t0 204:001800") == 1 && count("00 t0 204:001900") == 1);
+  CHECK(count("02 t0 204:001800") == 1 && count("02 t0 204:001900") == 1);
+  {
+    const char *i = strstr(LOG, "00 t0 204:001900"), *st = strstr(LOG, "00 t0 210:001a");
+    CHECK(i && st && i < st);
+  }
   close_be();
 }
 
@@ -785,6 +792,7 @@ static void t_handles(void)
   run(3000);
   dump("kept");
   CHECK(count("00 t0 220:0030") == 1 && count("00 t0 204:000c01") == 1 && count("00 t0 c04:0030\n") == 1);
+  CHECK(count("204:0018") == 0 && count("204:0019") == 0); /* the road-icon slots are the 6WB's only */
   close_be();
   /* the parser's rules: six different non-zero handles */
   {
@@ -1225,8 +1233,10 @@ static void t_bitmap(void)
   STUB(count("00 t2 c05:0013000000008301040") == 1 && count(" c05:") == 4);
   CHECK(count("00 t2 c05:0013000000008301") == 1); /* segment 1 at 0,0 in format 83 */
   CHECK(count(" t0 c05:") == 0 && count(" c05:") == count(" t2 c05:"));
-  CHECK(strstr(LOG, "00 t0 220:0013\n00 t2 c05:") == LOG);
-  CHECK(count("204:001001\n00 t0 204:001301\n00 t0 20e:00140013\n") == 1);
+  /* 0.5.19: every call with the picture's type while it is up: its clear, its frame, its surface and the swap on type 2 too */
+  CHECK(strstr(LOG, "00 t2 220:0013\n00 t2 c05:") == LOG);
+  CHECK(count("204:001001\n00 t2 204:001301\n00 t2 20e:00140013\n") == 1);
+  CHECK(count(" t0 ") == 0);
   r = B->bitmap_probe(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &bi);
   dump("calls");
   if (bi.calls_per_picture != 8) fprintf(stderr, "calls_per_picture %u ms %u\n", (unsigned)bi.calls_per_picture, (unsigned)bi.ms_per_picture);
@@ -1256,11 +1266,20 @@ static void t_bitmap(void)
   p.h = 120;
   CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_E_TOO_BIG && lim.what == CHS_LIM_HEIGHT);
   CHECK(B->video_start(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, 0) == CHS_E_UNSUPPORTED);
-  /* clear: the junction view hidden again */
+  /* clear of MAP while SIDE's picture is still on the shared surface 0x13 (0.5.19): the surface left as it is */
   clear_log();
   B->clear(C, CHS_DISPLAY_HUD, CHS_AREA_MAP);
   run(500);
-  CHECK(same_log("00 t0 220:0013\n00 t0 204:001300\n00 t0 204:001000\n"));
+  CHECK(count("220:") == 0 && count("204:") == 0 && bcount("the surface holds another area's picture now") == 1);
+  /* clear of SIDE: the junction view hidden again, on the pictures' type */
+  clear_log();
+  B->clear(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE);
+  run(500);
+  CHECK(same_log("00 t2 220:0013\n00 t2 204:001300\n00 t2 204:001000\n"));
+  /* the same clear again 0.7 s later, still on type 2 */
+  clear_log();
+  run(1000);
+  CHECK(count(" t0 ") == 0);
   close_be();
   /* MINI, type 4: segments of 390 in batches of two */
   wipe();
@@ -1298,16 +1317,16 @@ static void t_bitmap(void)
   dump("minidig_map");
   /* type 1 while the terminal stays on type 4 (bmp.most_tx 1, as the 6WB): the whole picture in one MOST High call */
   CHECK(count(" t2 c05:0013000000008301") == 1 && count(" t2 c05:") == 1 && count(" b c05:") == 0 && count(" t0 c05:") == 0);
-  CHECK(count("00 batch ") >= 1); /* the frame and SetVisibility calls still in batches */
+  CHECK(count("00 batch ") == 0 && count("00 t2 204:001001") == 1); /* 0.5.19: the frame and SetVisibility calls with the picture, type 2 */
   CHECK(count("204:001001") == 1 && count("204:001301") == 1 && count("20e:00140013") == 1); /* frame 3 + 0x13 shown, swapped in */
   /* CHS_QUIRK_KOMBI_NAV: the cluster's navigation view selected first, E0/0 702 Set 04 00 (big-endian), once in this run */
-  CHECK(count("fbe0.00 op0 tx0 702:0400") == 1 && count("702:0004") == 0);
+  CHECK(count("fbe0.00 op0 tx2 702:0400") == 1 && count("702:0004") == 0);
   clear_log();
   run(31000);
   CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_OK);
   run(2000);
   dump("minidig_map2");
-  CHECK(count("fbe0.00 op0 tx0 702:0400") == 1); /* again after 30 s while pictures go */
+  CHECK(count("fbe0.00 op0 tx2 702:0400") == 1); /* again after 30 s while pictures go */
   p.w = 360;
   CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_E_TOO_BIG && lim.what == CHS_LIM_WIDTH && lim.limit == 356);
   close_be();
@@ -1414,7 +1433,7 @@ static void t_bitmap(void)
   CHECK(count("02 t2 c05:002cffbeffe58101") == 1); /* MOST High as type 2, format 81, at (-66,-27) */
   /* bmp_swap (the 6WB's CHS_QUIRK_BMP_SWAP): no clear, the frame's texts emptied once, the frame and the surface shown */
   CHECK(count("220:") == 0 && count("210:002901") == 1 && count("210:002a01") == 1 && count("210:002b01") == 1);
-  CHECK(count("204:002601\n02 t0 204:002c01") == 1 || count("02 b 204:002601\n02 b 204:002c01") == 1);
+  CHECK(count("204:002601\n02 t2 204:002c01") == 1); /* 0.5.19: with the picture, type 2 */
   CHECK(count("20e:") == 0);
   /* the next picture: into the hidden 0x2d; the frame again, 0x2c hidden, the two swapped, 0x2d shown; no texts, no clear */
   clear_log();
@@ -2171,12 +2190,13 @@ static void t_bar(void)
   g_dr.bar = 128;
   CHECK(B->show_drawing(C, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &g_dr, &g_lim) == CHS_OK);
   run(1000);
-  CHECK(count("00 t0 227:00350000008002\n00 t0 204:003501\n") == 1);
+  /* bmw-6wb: the range 0..500 (0x229) when the bar appears, then the share of the step on that scale: 128 / 254 = 252 of 500 */
+  CHECK(count("00 t0 229:0035000000000000000001f4000000000100\n00 t0 227:0035000000fc02\n00 t0 204:003501\n") == 1);
   clear_log();
   g_dr.bar = 100;
   B->show_drawing(C, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &g_dr, &g_lim);
   run(500);
-  CHECK(same_log("00 t0 227:00350000006402\n"));
+  CHECK(same_log("00 t0 227:0035000000c502\n")); /* no range again while the bar stays */
   clear_log();
   g_dr.bar = CHS_DRAW_NO_BAR;
   B->show_drawing(C, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &g_dr, &g_lim);
@@ -2223,7 +2243,7 @@ static void t_bar_bitmap(void)
   CHECK((int)k == CHS_OK);
   run(2000);
   dump("bar_bitmap");
-  CHECK(count("02 t0 204:003500") == 1); /* one hide */
+  CHECK(count("02 t2 204:003500") == 1); /* one hide, with the picture (type 2, 0.5.19) */
   clear_log();
   g_dr.bar = 120; /* a new value while the picture is up: still hidden, nothing about the bar sent */
   B->show_drawing(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &g_dr, &g_lim);
@@ -2233,8 +2253,40 @@ static void t_bar_bitmap(void)
   B->clear(C, CHS_DISPLAY_HUD, CHS_AREA_MAP);
   run(1500);
   dump("bar_back");
-  CHECK(count("02 t0 227:00350000007802") == 1 && count("02 t0 204:003501") == 1); /* back with the drawing's value */
+  /* back with the drawing's value; within 1.5 s of the picture's clear still on its type (0.5.19) */
+  CHECK(count("02 t2 229:0035") == 1 && count("02 t2 227:0035000000ec02") == 1 && count("02 t2 204:003501") == 1);
   close_be();
+}
+
+/* 0.5.12: a 6WB picture can be smoothed before its 4096-colour cut; off by default since 0.5.21, bmp_smooth 1 turns it on, bmp_bits changes the cut
+ * (with the stand-in encoder only: the real one does not say what it was asked) */
+extern int g_stub_smooth, g_stub_bits;
+static void t_6wb_smooth(void)
+{
+  static uint32_t px[64 * 32];
+  struct chs_picture p;
+  struct chs_limit lim;
+  unsigned k, round;
+  for (k = 0; k < 64 * 32; k++) px[k] = 0xff2040a0u;
+  memset(&p, 0, sizeof p);
+  p.argb = px, p.w = 64, p.h = 32;
+  p.x = -66, p.y = -27, p.flags = CHS_BMP_EXTENDED; /* the extended box (0.5.16: 250 x 116 at -66,-27) */
+  for (round = 0; round < 3; round++) {
+    wipe();
+    set_pref("family", "bmw-6wb");
+    set_pref("most_tx", "0");
+    if (round == 1) set_pref("bmp_smooth", "1");
+    if (round == 2) set_pref("bmp_bits", "3 4 3");
+    cluster(0x0101, 0x0102);
+    CHECK(open_be() == 0);
+    run(500);
+    g_stub_smooth = g_stub_bits = -1;
+    CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+    run(1000);
+    STUB(g_stub_smooth == (round == 1 ? 1 : 0)); /* off by default since 0.5.21, on with bmp_smooth 1 */
+    STUB(g_stub_bits == (round == 2 ? 0x343 : 0x444));
+    close_be();
+  }
 }
 
 /* 0.5.11: the 6WB cluster's picture buffer is not asked for its size (its answer was never used) */
@@ -2416,13 +2468,12 @@ static void t_profile_data(void)
   CHECK(count("219:001f00") == 1 && count("21d:001f000003") >= 1 && count("21d:001f0000020") == 0); /* KIND2_GREY: kind 3 */
   STUB(g_stub_fit.convex_only == 0 && g_stub_fit.max_points == 96 && g_stub_fit.box.w == 221); /* 1.5.2 parity: whole polygons */
   close_be();
-  /* the looks switches of 1.5.2 are gone: hud_outline, hud_convex, hud_box change nothing */
+  /* the looks switches of 1.5.2 are gone: hud_outline and hud_convex change nothing (hud_box is the unit's again: t_hud_box) */
   wipe();
   set_pref("family", "bmw-6wb");
   set_pref("most_tx", "0");
   set_pref("hud_outline", "1");
   set_pref("hud_convex", "1");
-  set_pref("hud_box", "mini");
   cluster(0x0101, 0);
   CHECK(open_be() == 0);
   run(500);
@@ -2457,7 +2508,8 @@ static void t_profile_data(void)
   }
 }
 
-/* switch most_tx 1, most_mix on (the default): the bitmap's segments go MOST High, its framing calls on the control channel */
+/* switch most_tx 1, most_mix on (the default): the small calls on the control channel, but while a picture is up every call goes with
+ * it on type 2 (0.5.19); most_mix 2: its framing calls on the control channel as up to 0.5.18 */
 static void t_bitmap_mix(void)
 {
   struct chs_picture p;
@@ -2478,7 +2530,116 @@ static void t_bitmap_mix(void)
   run(3000);
   dump("bitmap mix");
   CHECK(count("00 t2 c05:") >= 1 && count("00 t0 c05:") == 0);
+  CHECK(count("00 t2 220:") == 1 && count("00 t2 20e:") == 1 && count(" t0 ") == 0);
+  close_be();
+  wipe();
+  set_pref("family", "mini-f5x-hud");
+  set_pref("most_tx", "1");
+  set_pref("most_mix", "2");
+  cluster(0x0101, 0);
+  fake_size(F, 0x13, 250, 116);
+  CHECK(open_be() == 0);
+  run(200);
+  CHECK(bcount("switch most_mix 2") == 1);
+  clear_log();
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE, &p, &lim) == CHS_OK);
+  run(3000);
+  CHECK(count("00 t2 c05:") >= 1 && count("00 t0 c05:") == 0);
   CHECK(count("00 t0 220:") == 1 && count("00 t0 20e:") == 1 && count("00 t2 220:") == 0 && count("00 t2 20e:") == 0);
+  close_be();
+}
+
+/* 0.5.19, MINI F5x HUD (CHS_QUIRK_PIC_HIDES_GUIDANCE): the junction view and the map share surface 0x13 over the guidance frame.
+ * - A picture up hides the guidance frame (1) and the arrow is not drawn under it; the picture cleared, the arrow comes back. (Car:
+ *   the old arrow and distance showed whenever the picture went for a moment.)
+ * - The surface handed from MAP to SIDE: SIDE's picture goes first, MAP's clear is held until the unit answered it, and then must not
+ *   remove or hide 0x13 (it took SIDE's new picture away, and the same clear 0.7 s later did again).
+ * - Every call goes with the picture's type (type 2 here, the switch most_tx 0) while one is up. */
+static void t_shared_surface(void)
+{
+  struct chs_picture p;
+  struct chs_limit lim;
+  struct chs_guidance gg;
+  memset(&p, 0, sizeof p);
+  p.argb = g_pix;
+  wipe();
+  set_pref("family", "mini-f5x-hud");
+  set_pref("most_tx", "0");
+  cluster(0x0101, 0);
+  fake_size(F, 0x13, 250, 116);
+  CHECK(open_be() == 0);
+  run(500);
+  gg = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "Ringstrasse", 1);
+  show(CHS_DISPLAY_HUD, &gg);
+  run(2000);
+  CHECK(count("204:000101") == 1 && count("00 t0 21d:") >= 1);
+  /* the badge's picture in MAP */
+  clear_log();
+  p.w = 64;
+  p.h = 48;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(2000);
+  dump("shared_map");
+  CHECK(count("00 t2 204:000100") == 1 && count(" t2 c05:") >= 1 && count(" t0 ") == 0); /* the frame hidden, with the picture */
+  /* the arbiter gives the surface to SIDE: SIDE drawn first, then MAP cleared while SIDE's segments are unanswered */
+  clear_log();
+  p.w = 248;
+  p.h = 116;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE, &p, &lim) == CHS_OK);
+  B->clear(C, CHS_DISPLAY_HUD, CHS_AREA_MAP);
+  run(3000);
+  dump("shared_side");
+  CHECK(count(" t2 c05:") >= 1 && count("204:001300") == 0 && count("204:001000") == 0);
+  CHECK(strstr(LOG, " c05:") && !strstr(strstr(LOG, " c05:"), "220:0013")); /* no clear of 0x13 after SIDE's picture */
+  CHECK(bcount("the surface holds another area's picture now") == 1);
+  CHECK(count(" t0 ") == 0);
+  /* a new arrow while the junction view is up: nothing of it */
+  clear_log();
+  gg = guid(CHS_MAN_TURN, CHS_DIR_LEFT, 150, "Ringstrasse", 2);
+  show(CHS_DISPLAY_HUD, &gg);
+  run(2000);
+  CHECK(count("204:000101") == 0 && count("21d:") == 0 && count("210:") == 0);
+  /* SIDE cleared: 0x13 hidden, the arrow back */
+  clear_log();
+  B->clear(C, CHS_DISPLAY_HUD, CHS_AREA_SIDE);
+  run(3000);
+  dump("shared_back");
+  CHECK(count("220:0013") >= 1 && count("204:001300") >= 1 && count("204:000101") == 1 && count("21d:") >= 1);
+  /* after 1.5 s the small calls are back on type 0 */
+  clear_log();
+  gg = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 50, "Ringstrasse", 3);
+  show(CHS_DISPLAY_HUD, &gg);
+  run(2000);
+  CHECK(count("00 t0 21d:") >= 1 && count(" t2 ") == 0);
+  close_be();
+}
+
+/* MINI digital refuses type 0 (CHS_QUIRK_NO_TX0): nothing goes as type 0, not the KombiSelection Set, not the HUDSelection poll, not
+ * with the switch most_tx 0 (0.5.19; the first two were fixed type 0 before) */
+static void t_minidig_no_tx0(void)
+{
+  struct chs_picture p;
+  struct chs_limit lim;
+  struct chs_guidance gg;
+  memset(&p, 0, sizeof p);
+  p.argb = g_pix;
+  wipe();
+  set_pref("family", "mini-digital");
+  set_pref("most_tx", "0");
+  set_pref("hud_sel_poll", "1");
+  cluster(0x0101, 0);
+  CHECK(open_be() == 0);
+  run(500);
+  gg = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "Ringstrasse", 1);
+  show(CHS_DISPLAY_CLUSTER, &gg);
+  run(3000);
+  p.w = 356;
+  p.h = 144;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(5000);
+  dump("minidig_no_tx0");
+  CHECK(count("21d:") >= 1 && count(" c05:") >= 1 && count("702:0400") == 1);
+  CHECK(count(" t0 ") == 0 && count(" tx0 ") == 0);
   close_be();
 }
 
@@ -2662,8 +2823,8 @@ static void t_bitmap_fallback(void)
   run(300);
   clear_log();
   CHECK(c05_show(f, 3000) == CHS_OK);
-  CHECK(count("00 t2 c05:") >= 1 && c05_no_tx0() && count("00 t0 220:0013") == 1);
-  CHECK(bcount("pictures go as type 2 (the small calls on type 0)") == 1);
+  CHECK(count("00 t2 c05:") >= 1 && c05_no_tx0() && count("00 t2 220:0013") == 1 && count(" t0 ") == 0);
+  CHECK(bcount("pictures go as type 2 (the small calls on type 0, on type 2 while a picture is up)") == 1);
   CHECK(c05_offered(f));
   close_be();
 }
@@ -3251,6 +3412,639 @@ static void t_pr37(void)
   close_be();
 }
 
+/* ---- bmw-6wb findings of one F33 LCI (PirouetteFlip, used with permission) ---------------------------------------------- */
+
+static void six_wb_open(int echo)
+{
+  wipe();
+  set_pref("family", "bmw-6wb");
+  set_pref("most_tx", "0");
+  cluster(0x0101, 0x0102);
+  F->echo = echo;
+  fake_size(F, 0x1f, 120, 72);
+  CHECK(open_be() == 0);
+  run(3000);
+}
+
+/* the HUD's text shift: C07 00 26 00 17 02 to 82/02 before its first text and before a route's first picture's texts; our own
+ * C07 coming back is not another client's; the cluster and a MINI never get it */
+static void t_6wb_c07(void)
+{
+  struct chs_guidance g = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "Ringstrasse", 1);
+  const char *c07, *txt;
+  six_wb_open(1);
+  clear_log();
+  CHECK(show(CHS_DISPLAY_HUD, &g) == CHS_OK);
+  CHECK(show(CHS_DISPLAY_CLUSTER, &g) == CHS_OK);
+  run(3000);
+  dump("6wb_c07");
+  c07 = strstr(LOG, "02 t0 c07:0026001702\n");
+  txt = strstr(LOG, "02 t0 210:");
+  CHECK(count(" c07:") == 1 && c07 && txt && c07 < txt);
+  CHECK(count("00 t0 c07") == 0);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0 && bcount("other client") == 0);
+  /* the next maneuver: no C07 */
+  clear_log();
+  g = guid(CHS_MAN_TURN, CHS_DIR_LEFT, 600, "Lindenallee", 2);
+  show(CHS_DISPLAY_HUD, &g);
+  run(2000);
+  CHECK(count(" c07:") == 0 && count("02 t0 21d:") >= 1);
+  /* the route ends, a new one starts: C07 again, then all three texts */
+  B->clear(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE);
+  run(1000);
+  clear_log();
+  show(CHS_DISPLAY_HUD, &g);
+  run(2000);
+  c07 = strstr(LOG, "02 t0 c07:0026001702\n");
+  CHECK(c07 && count("02 t0 210:") == 3 && c07 < strstr(LOG, "02 t0 210:"));
+  /* BMW's own C07 right after ours is another client's */
+  clear_log();
+  {
+    static const uint8_t c7[5] = { 0x00, 0x26, 0x00, 0x17, 0x02 };
+    fake_inject(0x2000, 0x0102, 0x82, 2, F_SCREEN, MOST_OP_START_RA, c7, 5);
+    run(50);
+    CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1);
+  }
+  close_be();
+  /* a MINI: never */
+  wipe();
+  set_pref("family", "mini-f5x-hud");
+  set_pref("most_tx", "0");
+  cluster(0x0101, 0);
+  fake_size(F, 5, 120, 72);
+  CHECK(open_be() == 0);
+  run(100);
+  show(CHS_DISPLAY_HUD, &g);
+  run(2000);
+  CHECK(count(" c07:") == 0 && count(" 229:") == 0 && count("00 t0 210:") == 3);
+  close_be();
+}
+
+static void wb_bar(uint32_t m)
+{
+  uint8_t b[7] = { 0x00, 0x35, 0, 0, (uint8_t)(m >> 8), (uint8_t)m, 0x00 };
+  fake_inject(0x0103, 0x0102, 0x82, 2, F_BARVALUE, MOST_OP_START_RA, b, 7);
+}
+static void wb_text(uint8_t h)
+{
+  uint8_t t[6] = { 0x00, h, 0x01, '3', '0', 0 };
+  fake_inject(0x0103, 0x0102, 0x82, 2, F_SETTEXT, MOST_OP_START_RA, t, 6);
+}
+static void wb_gps(uint16_t cms)
+{
+  uint8_t d[24];
+  memset(d, 0, sizeof d);
+  d[8] = 4;
+  d[12] = (uint8_t)(cms >> 8);
+  d[13] = (uint8_t)cms;
+  fake_inject(0x0100, 0x0101, 0x52, 0, 0xC17, MOST_OP_STATUS, d, sizeof d);
+}
+
+/* a speed camera warning on the 6WB HUD: its texts and its bar (ending 00); held past 15 s, nothing of ours on the HUD while it
+ * holds, the cluster untouched; over once the bar reached 0 and its texts are quiet 3 s; by the distance driven with the GPS
+ * (100 m, 300 m from 1000 m); 60 s without a new value without GPS. Our own bar (ending 02) is no warning. */
+static void t_6wb_camera(void)
+{
+  struct chs_guidance g = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "Ringstrasse", 1);
+  unsigned k;
+  six_wb_open(1);
+  show(CHS_DISPLAY_HUD, &g);
+  show(CHS_DISPLAY_CLUSTER, &g);
+  run(3000);
+  clear_log();
+  wb_text(0x1b);
+  wb_text(0x1c);
+  wb_bar(300);
+  run(50);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1 && B->factory_active(C, CHS_DISPLAY_CLUSTER) == 0);
+  for (k = 0; k < 25; k++) { /* 25 s, counting down */
+    run(1000);
+    wb_bar(300 - k * 10);
+    if (!(k % 5)) wb_text(0x1b);
+    CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1);
+  }
+  CHECK(count("02 t0 204:") == 0 && count("02 t0") == 0);
+  wb_bar(0);
+  wb_text(0x1b);
+  run(2500);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1);
+  run(700);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0 && bcount("bar reached 0") == 1);
+  close_be();
+  /* with the GPS: 10 m/s, the bar stuck at 300 m: over after 100 m */
+  six_wb_open(1);
+  show(CHS_DISPLAY_HUD, &g);
+  run(3000);
+  wb_gps(1000);
+  wb_bar(300);
+  run(50);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1);
+  for (k = 0; k < 9; k++) {
+    run(1000);
+    wb_gps(1000);
+  }
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1); /* 90 m */
+  for (k = 0; k < 3; k++) {
+    run(1000);
+    wb_gps(1000);
+  }
+  run(50);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0 && bcount("100 m driven") == 1);
+  /* from 1000 m: 300 m */
+  wb_bar(1200);
+  run(50);
+  for (k = 0; k < 20; k++) {
+    run(1000);
+    wb_gps(1000);
+  }
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1); /* 200 m */
+  for (k = 0; k < 12; k++) {
+    run(1000);
+    wb_gps(1000);
+  }
+  run(50);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0 && bcount("300 m driven") == 1);
+  close_be();
+  /* no GPS: 60 s without a new bar value */
+  six_wb_open(1);
+  show(CHS_DISPLAY_HUD, &g);
+  run(3000);
+  wb_bar(300);
+  run(55000);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1);
+  run(6000);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0 && bcount("no GPS") == 1);
+  close_be();
+  /* a bar ending 02 (an app's, not BMW's) keeps the old rule: 4 s of quiet */
+  six_wb_open(1);
+  show(CHS_DISPLAY_HUD, &g);
+  run(3000);
+  {
+    uint8_t b[7] = { 0x00, 0x35, 0, 0, 1, 0x2c, 0x02 };
+    fake_inject(0x0103, 0x0102, 0x82, 2, F_BARVALUE, MOST_OP_START_RA, b, 7);
+  }
+  run(50);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1);
+  run(4100);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0);
+  close_be();
+}
+
+/* the 6WB HUD's button: C01 on 82/00, bit 0x40 of the first byte. Off after on: the HUD is held, the cluster not; on again:
+ * released 1.5 s later, everything drawn again. Off as the first status holds nothing. */
+static void t_6wb_hud_button(void)
+{
+  struct chs_guidance g = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "Ringstrasse", 1);
+  uint8_t on[2] = { 0x7c, 0x78 }, off[2] = { 0x3c, 0x78 };
+  six_wb_open(1);
+  show(CHS_DISPLAY_HUD, &g);
+  show(CHS_DISPLAY_CLUSTER, &g);
+  run(3000);
+  fake_inject(0x0101, 0xFFFF, 0x82, 0, F_HUDSEL, MOST_OP_STATUS, off, 2);
+  run(100);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0 && B->factory_active(C, CHS_DISPLAY_CLUSTER) == 0);
+  fake_inject(0x0101, 0xFFFF, 0x82, 0, F_HUDSEL, MOST_OP_STATUS, on, 2);
+  run(100);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0);
+  fake_inject(0x0101, 0xFFFF, 0x82, 0, F_HUDSEL, MOST_OP_STATUS, off, 2);
+  run(100);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1 && B->factory_active(C, CHS_DISPLAY_CLUSTER) == 0);
+  run(30000); /* off for long: held, never released by the MINI's 5 / 10 / 20 s cycle */
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1 && B->factory_active(C, CHS_DISPLAY_CLUSTER) == 0);
+  fake_inject(0x0101, 0xFFFF, 0x82, 0, F_HUDSEL, MOST_OP_STATUS, on, 2);
+  run(1000);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1);
+  run(600);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0 && bcount("HUD came back") == 1);
+  /* the core forgets and draws again: the picture, C07 and the texts */
+  clear_log();
+  B->forget(C, CHS_DISPLAY_HUD);
+  show(CHS_DISPLAY_HUD, &g);
+  run(2000);
+  CHECK(count("02 t0 21d:") >= 1 && count("02 t0 c07:") == 1 && count("02 t0 210:") == 3);
+  close_be();
+}
+
+/* the HUD's 120 x 72 picture cell: BMW's arrow square at x 24; other answers keep the 4:5 fit */
+static void t_6wb_hud_box(void)
+{
+  struct chs_area_info ai;
+  six_wb_open(0);
+  B->area_info(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &ai);
+  CHECK(ai.width == 120 && ai.height == 72 && ai.arrow.x == 24 && ai.arrow.y == 0 && ai.arrow.w == 72 && ai.arrow.h == 72);
+  B->area_info(C, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &ai);
+  CHECK(ai.width == 221 && ai.height == 158 && ai.arrow.x == 66 && ai.arrow.w == 100);
+  close_be();
+  wipe();
+  set_pref("family", "bmw-6wb");
+  set_pref("most_tx", "0");
+  cluster(0x0101, 0x0102);
+  fake_size(F, 0x1f, 126, 77);
+  CHECK(open_be() == 0);
+  run(3000);
+  B->area_info(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &ai);
+  CHECK(ai.width == 126 && ai.arrow.w == 54 && ai.arrow.h == 68); /* 4:5 in 111 x 68 (1/8 free) */
+  close_be();
+}
+
+/* the colour table: table 0 by default (guessed); navi_color_table carries the coded value: 2 -> table 2 (and the HUD's night
+ * effect 5), 3 -> table 0, 1 -> table 1 */
+static void t_6wb_colour_table(void)
+{
+  struct chs_area_info ai;
+  static const char *const v[] = { "2", "3", "1" };
+  static const int tab[] = { 2, 0, 1 };
+  unsigned k, i, same;
+  six_wb_open(0);
+  B->area_info(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &ai);
+  for (same = 1, i = 0; i < 12; i++)
+    if (ai.palette_day[i] != chs_bmw_6wb_palette[1][0][0][i] || ai.palette_night[i] != chs_bmw_6wb_palette[1][0][1][i]) same = 0;
+  CHECK(same && ai.tone_night[CHS_TONE_EFFECT] == 6 && ai.source == CHS_SRC_GUESSED);
+  close_be();
+  for (k = 0; k < 3; k++) {
+    wipe();
+    set_pref("family", "bmw-6wb");
+    set_pref("most_tx", "0");
+    set_pref("navi_color_table", v[k]);
+    cluster(0x0101, 0x0102);
+    fake_size(F, 0x1f, 120, 72);
+    CHECK(open_be() == 0);
+    run(3000);
+    for (i = 0; i < 2; i++) {
+      unsigned j;
+      B->area_info(C, (uint8_t)i, CHS_AREA_GUIDANCE, &ai);
+      for (same = 1, j = 0; j < 12; j++)
+        if (ai.palette_day[j] != chs_bmw_6wb_palette[i][tab[k]][0][j] || ai.palette_night[j] != chs_bmw_6wb_palette[i][tab[k]][1][j]) same = 0;
+      CHECK(same && ai.source != CHS_SRC_GUESSED);
+      CHECK(ai.tone_night[CHS_TONE_EFFECT] == (i == 1 ? (tab[k] == 2 ? 5 : 6) : 11) && ai.tone_day[CHS_TONE_EFFECT] == 11);
+    }
+    close_be();
+  }
+}
+
+/* texts: symbols the 6WB lacks as ones it has; Hangul romanised in the HUD's distance and unit only */
+static void t_6wb_texts(void)
+{
+  struct chs_guidance g = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "x", 1);
+  six_wb_open(0);
+  draw_of(CHS_DISPLAY_CLUSTER, &g);
+  memset(g_dr.text, 0, sizeof g_dr.text);
+  g_dr.n_text = 0;
+  put_text(&g_dr, CHS_TEXT_ROAD, "\xe2\x99\xab A \xe2\x96\xba B \xe2\x86\xb0\xe2\x86\xb1\xe2\x86\xb6");
+  put_text(&g_dr, CHS_TEXT_DISTANCE, "3\xeb\xb0\xb1"); /* 3 + Hangul */
+  put_text(&g_dr, CHS_TEXT_UNIT, "m");
+  CHECK(B->show_drawing(C, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &g_dr, &g_lim) == CHS_OK);
+  run(2000);
+  CHECK(count("00 t0 210:001a00266c00200041002025b6002000420020219021922190") == 1);
+  CHECK(strstr(LOG, "00 t0 210:001b000033bc31") != 0);
+  draw_of(CHS_DISPLAY_HUD, &g);
+  memset(g_dr.text, 0, sizeof g_dr.text);
+  g_dr.n_text = 0;
+  put_text(&g_dr, CHS_TEXT_ROAD, "\xeb\xb0\xb1");
+  put_text(&g_dr, CHS_TEXT_DISTANCE, "3\xeb\xb0\xb1");
+  put_text(&g_dr, CHS_TEXT_UNIT, "\xeb\xb0\xb1");
+  CHECK(B->show_drawing(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &g_dr, &g_lim) == CHS_OK);
+  run(2000);
+  dump("6wb_texts");
+  CHECK(strstr(LOG, "02 t0 210:001a00bc310000") != 0); /* the street keeps its Hangul */
+  CHECK(strstr(LOG, "02 t0 210:001b01") != 0 && strstr(LOG, "02 t0 210:001c01") != 0); /* romanised, ISO-8859-15 */
+  close_be();
+}
+
+/* bmw-6wb without a HUD: the cluster display's only bitmap place is the road icon strip 0x18 / 0x19 (305 x 44, MAP): pictures whole
+ * into the hidden one and swapped, nothing outside 305 x 44 at 0,0, the street (drawn over the strip) emptied while a picture is up
+ * and written again when it goes */
+static void t_6wb_cluster_strip(void)
+{
+  struct chs_guidance g = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "Ringstrasse", 1);
+  struct chs_picture p;
+  struct chs_limit lim;
+  struct chs_bitmap_info bi;
+  wipe();
+  set_pref("family", "bmw-6wb");
+  set_pref("most_tx", "0");
+  cluster(0x0101, 0); /* no 82/02: no HUD */
+  fake_size(F, 0x1f, 221, 158);
+  CHECK(open_be() == 0);
+  run(3000);
+  draw_of(CHS_DISPLAY_CLUSTER, &g);
+  CHECK(B->show_drawing(C, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &g_dr, &g_lim) == CHS_OK);
+  run(2000);
+  CHECK(count(" 210:001a01") == 1);
+  memset(&bi, 0, sizeof bi);
+  CHECK(B->bitmap_probe(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &bi) == 1 && bi.supported);
+  CHECK(bi.nominal.w == 305 && bi.nominal.h == 44 && !bi.extended.w);
+  memset(&p, 0, sizeof p);
+  p.argb = g_pix;
+  p.w = 305;
+  p.h = 45;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_E_TOO_BIG && lim.what == CHS_LIM_HEIGHT);
+  p.h = 20;
+  p.y = -1;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_E_TOO_BIG && lim.what == CHS_LIM_Y);
+  p.y = 24;
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(3000);
+  CHECK(count("00 t2 c05:0019") == 1 || count("00 t2 c05:0018") == 1);
+  CHECK(count(" c05:002c") == 0 && count(" c05:0013") == 0);
+  CHECK(count(" 210:001a01") == 2); /* the street emptied */
+  CHECK(count(" 204:001801") + count(" 204:001901") == 1);
+  p.y = 0;
+  p.h = 44;
+  F->hold_c05 = 1; /* the strip is shown only once its last segment is answered (the first picture on type 2 waits anyway) */
+  CHECK(B->show_bitmap(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP, &p, &lim) == CHS_OK);
+  run(800);
+  CHECK(count(" c05:0018") == 1 && count(" c05:0019") == 1 && count(" 204:001901") == 0);
+  F->hold_c05 = 0;
+  fake_release(F);
+  run(3000);
+  CHECK(count("00 t2 c05:0018") == 1 && count("00 t2 c05:0019") == 1); /* the other one of the pair */
+  CHECK(count(" 210:001a01") == 2); /* emptied once */
+  B->clear(C, CHS_DISPLAY_CLUSTER, CHS_AREA_MAP);
+  run(3000);
+  dump("6wb_strip");
+  CHECK(count(" 210:001a01") == 3); /* the street back */
+  close_be();
+}
+
+/* lane_cells 1: a lane band under the picture whose polygons go into the unit's lane cells, hidden one drawn, shown, the other
+ * hidden; the arrow keeps the whole picture. bmw-6wb HUD 0x23 / 0x24 at x + 32, y as is (73..89 under the 120x72 cell); cluster
+ * 0x23 / 0x24 at x + 31, y - 158; mini-f5x-hud 9 / 10 like the 6WB HUD. Off: no band, nothing in those cells. */
+static void lane_poly(int x0, int y0, int x1, int y1)
+{
+  unsigned k = g_dr.n_poly++, p = g_dr.n_pt;
+  g_dr.poly[k].first = (uint16_t)p;
+  g_dr.poly[k].n = 4;
+  g_dr.poly[k].tone = CHS_TONE_ROUTE;
+  g_dr.poly[k].flags = CHS_DRAW_FILLED;
+  g_dr.pt[p].x = (int16_t)x0, g_dr.pt[p].y = (int16_t)y0;
+  g_dr.pt[p + 1].x = (int16_t)x1, g_dr.pt[p + 1].y = (int16_t)y0;
+  g_dr.pt[p + 2].x = (int16_t)x1, g_dr.pt[p + 2].y = (int16_t)y1;
+  g_dr.pt[p + 3].x = (int16_t)x0, g_dr.pt[p + 3].y = (int16_t)y1;
+  g_dr.n_pt = (uint16_t)(p + 4);
+}
+static void lanes_open(const char *family, int on)
+{
+  wipe();
+  set_pref("family", family);
+  set_pref("most_tx", "0");
+  if (on) set_pref("lane_cells", "1");
+  if (chs_seq(family, "bmw-6wb")) {
+    cluster(0x0101, 0x0102);
+    fake_size(F, 0x1f, 120, 72);
+  } else {
+    cluster(0x0101, 0);
+    fake_size(F, 5, 120, 72);
+  }
+  CHECK(open_be() == 0);
+  run(3000);
+}
+static void t_lane_cells(void)
+{
+  static const char *const fam[2] = { "bmw-6wb", "mini-f5x-hud" };
+  struct chs_guidance g = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "Ringstrasse", 1);
+  struct chs_area_info ai;
+  unsigned f;
+  for (f = 0; f < 2; f++) {
+    uint16_t a = f ? 9 : 0x23, b = f ? 10 : 0x24;
+    char exp[96];
+    /* off by default: the area is the picture alone */
+    lanes_open(fam[f], 0);
+    B->area_info(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &ai);
+    CHECK(ai.height == 72 && ai.lane_rows == 0);
+    close_be();
+    lanes_open(fam[f], 1);
+    B->area_info(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &ai);
+    CHECK(ai.width == 120 && ai.height == 90 && ai.lane_rows == 18 && ai.arrow.h == (f ? 50 : 72));
+    clear_log();
+    draw_of(CHS_DISPLAY_HUD, &g);
+    lane_poly(10, 76, 20, 88);
+    lane_poly(40, 76, 50, 88);
+    CHECK(B->show_drawing(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &g_dr, &g_lim) == CHS_OK);
+    run(2000);
+    dump(f ? "lanes_mini" : "lanes_6wb_hud");
+    /* the arrow alone in the picture buffer, the lanes in cell A at x + 32 */
+    sprintf(exp, " 21d:%04x00000304002a004c0034004c00340058002a0058", a);
+    CHECK(count(exp) == 1);
+    sprintf(exp, " 21d:%04x00010304", a);
+    CHECK(count(exp) == 1);
+    sprintf(exp, " 204:%04x01", a);
+    CHECK(count(exp) == 1);
+    sprintf(exp, " 204:%04x00", b);
+    CHECK(count(exp) == 1);
+    CHECK(count(f ? " 21d:0005" : " 21d:001f") + count(f ? " 21d:0006" : " 21d:0020") == 1); /* one polygon: the arrow */
+    /* new lanes: cell B drawn and shown, A hidden and emptied */
+    clear_log();
+    g = guid(CHS_MAN_TURN, CHS_DIR_LEFT, 600, "Lindenallee", 2);
+    draw_of(CHS_DISPLAY_HUD, &g);
+    lane_poly(10, 76, 20, 88);
+    CHECK(B->show_drawing(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &g_dr, &g_lim) == CHS_OK);
+    run(2000);
+    sprintf(exp, " 21d:%04x0000", b);
+    CHECK(count(exp) == 1);
+    sprintf(exp, " 204:%04x01", b);
+    CHECK(count(exp) == 1);
+    sprintf(exp, " 204:%04x00", a);
+    CHECK(count(exp) == 1);
+    sprintf(exp, " 220:%04x\n", a);
+    CHECK(count(exp) == 1);
+    /* no lanes: the cell shown hidden and emptied */
+    clear_log();
+    g = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 300, "Lindenallee", 3);
+    show(CHS_DISPLAY_HUD, &g);
+    run(2000);
+    sprintf(exp, " 204:%04x00", b);
+    CHECK(count(exp) == 1);
+    sprintf(exp, " 220:%04x\n", b);
+    CHECK(count(exp) == 1);
+    sprintf(exp, " 21d:%04x", a);
+    CHECK(count(exp) == 0);
+    /* the route ends: hidden */
+    show(CHS_DISPLAY_HUD, &g);
+    close_be();
+  }
+  /* the 6WB cluster: 283x40 under the 221x158 plane, x + 31, y - 158 */
+  lanes_open("bmw-6wb", 1);
+  B->area_info(C, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &ai);
+  CHECK(ai.width == 221 && ai.height == 198 && ai.lane_rows == 40);
+  clear_log();
+  draw_of(CHS_DISPLAY_CLUSTER, &g);
+  lane_poly(10, 160, 20, 190);
+  CHECK(B->show_drawing(C, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &g_dr, &g_lim) == CHS_OK);
+  run(2000);
+  CHECK(count("00 t0 21d:0023000003040029000200330002003300200029002") == 1);
+  CHECK(count("00 t0 204:002301") == 1 && count("00 t0 204:002400") == 1 && count("02 t0 21d:0023") == 0);
+  close_be();
+  /* a family without lane cells: the switch changes nothing */
+  wipe();
+  set_pref("family", "bmw-6wa");
+  set_pref("most_tx", "0");
+  set_pref("lane_cells", "1");
+  cluster(0x0101, 0);
+  CHECK(open_be() == 0);
+  run(3000);
+  B->area_info(C, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &ai);
+  CHECK(ai.lane_rows == 0);
+  close_be();
+}
+
+/* mini-f5x-hud, switch mini_bar: the bar 0x16 with PotentiometerSetRange 0..500 first, values on 0..500; off (the default): no bar */
+static void t_mini_bar(void)
+{
+  struct chs_guidance g = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "Ringstrasse", 1);
+  struct chs_area_info ai;
+  int on;
+  for (on = 0; on < 2; on++) {
+    wipe();
+    set_pref("family", "mini-f5x-hud");
+    set_pref("most_tx", "0");
+    if (on) set_pref("mini_bar", "1");
+    cluster(0x0101, 0);
+    fake_size(F, 5, 120, 72);
+    CHECK(open_be() == 0);
+    run(3000);
+    B->area_info(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &ai);
+    CHECK(ai.bar == on);
+    clear_log();
+    draw_of(CHS_DISPLAY_HUD, &g);
+    g_dr.bar = 127;
+    CHECK(B->show_drawing(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &g_dr, &g_lim) == (on ? CHS_OK : CHS_E_UNSUPPORTED));
+    run(2000);
+    dump(on ? "mini_bar_on" : "mini_bar_off");
+    if (on) {
+      CHECK(count("00 t0 229:0016000000000000000001f4000000000100\n") == 1);
+      CHECK(count("00 t0 227:0016000000fa02\n") == 1 && count("00 t0 204:001601\n") == 1);
+      CHECK(strstr(LOG, " 229:0016") < strstr(LOG, " 227:0016"));
+    } else {
+      CHECK(count(" 229:") == 0 && count(" 227:") == 0);
+    }
+    close_be();
+  }
+}
+
+/* mini-f5x-hud: another client's text over ours covers the picture until it has been quiet 4 s, then everything is drawn again;
+ * the cluster's late copy (more than 5 s on) of the answer to one of our texts is ours, not another client's */
+static void t_mini_text_cover(void)
+{
+  struct chs_guidance g = guid(CHS_MAN_TURN, CHS_DIR_RIGHT, 250, "Ring", 1);
+  uint8_t d[16];
+  unsigned i, n = 0;
+  const char *s = "Ring";
+  wipe();
+  set_pref("family", "mini-f5x-hud");
+  set_pref("most_tx", "0");
+  cluster(0x0101, 0);
+  F->hmi_echo = 1;
+  CHECK(open_be() == 0);
+  run(100);
+  show(CHS_DISPLAY_HUD, &g);
+  run(2000);
+  d[n++] = 0, d[n++] = 2, d[n++] = 0;
+  for (i = 0; s[i]; i++) d[n++] = 0, d[n++] = (uint8_t)s[i];
+  d[n++] = 0, d[n++] = 0;
+  /* 8 s later the cluster's copy of the answer to our street text, to the BMW navigation's client */
+  run(8000);
+  seen(0x0101, 0x201f, 0x82, 0, F_SETTEXT, MOST_OP_RESULTACK, d, n);
+  run(100);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0);
+  /* the navigation's own street text: covered, released 4 s after, then drawn again by the core */
+  d[4] = 'X';
+  seen(0x0101, 0x201f, 0x82, 0, F_SETTEXT, MOST_OP_RESULTACK, d, n);
+  run(100);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1);
+  run(3700);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 1);
+  run(400);
+  CHECK(B->factory_active(C, CHS_DISPLAY_HUD) == 0);
+  close_be();
+  /* another family keeps the 5 s window: the same late copy on a bmw-6wa counts as another client's */
+  wipe();
+  set_pref("family", "bmw-6wa");
+  set_pref("most_tx", "0");
+  cluster(0x0101, 0);
+  F->hmi_echo = 1;
+  CHECK(open_be() == 0);
+  run(100);
+  show(CHS_DISPLAY_CLUSTER, &g);
+  run(8000);
+  d[4] = 'R';
+  seen(0x0101, 0x201f, 0x82, 0, F_SETTEXT, MOST_OP_RESULTACK, d, n);
+  run(100);
+  CHECK(B->factory_active(C, CHS_DISPLAY_CLUSTER) == 1);
+  close_be();
+}
+
+/* hud_box / hud_box_2 (1.5.x's switches): the user's box over the profile's and over a measurement */
+static void t_hud_box(void)
+{
+  struct chs_area_info ai;
+  /* hud_box mini on a 6WA whose buffer answers larger: the MINI box and buffer stay */
+  wipe();
+  set_pref("family", "bmw-6wa");
+  set_pref("hud_box", "mini");
+  cluster(0x0101, 0);
+  fake_size(F, 5, 180, 130);
+  CHECK(open_be() == 0);
+  run(3000);
+  B->area_info(C, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &ai);
+  CHECK(ai.arrow.x == 35 && ai.arrow.y == 15 && ai.arrow.w == 50 && ai.arrow.h == 50);
+  CHECK(ai.width == 120 && ai.height == 72);
+  close_be();
+  /* ghackt's square form on MINI digital (no size answer): the drawing size grows to hold it */
+  wipe();
+  set_pref("family", "mini-digital");
+  set_pref("hud_box", "10 20 60");
+  cluster(0x0101, 0);
+  CHECK(open_be() == 0);
+  run(500);
+  B->area_info(C, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &ai);
+  CHECK(ai.arrow.x == 10 && ai.arrow.y == 20 && ai.arrow.w == 60 && ai.arrow.h == 60);
+  CHECK(ai.width == 120 && ai.height == 80);
+  close_be();
+  /* corners form; something not understood is ignored (the profile's box) */
+  wipe();
+  set_pref("family", "mini-digital");
+  set_pref("hud_box", "30 10 90 70");
+  cluster(0x0101, 0);
+  CHECK(open_be() == 0);
+  run(500);
+  B->area_info(C, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &ai);
+  CHECK(ai.arrow.x == 30 && ai.arrow.y == 10 && ai.arrow.w == 60 && ai.arrow.h == 60);
+  close_be();
+  wipe();
+  set_pref("family", "mini-digital");
+  set_pref("hud_box", "big");
+  cluster(0x0101, 0);
+  CHECK(open_be() == 0);
+  run(500);
+  B->area_info(C, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &ai);
+  CHECK(ai.arrow.x == 35 && ai.arrow.y == 15 && ai.arrow.w == 50 && ai.arrow.h == 50);
+  close_be();
+  /* hud_box_2 on a 6WB: the HUD copies' box; hud_box leaves 82/02 alone when 82/00 is there */
+  wipe();
+  set_pref("family", "bmw-6wb");
+  set_pref("most_tx", "0");
+  set_pref("hud_box_2", "90 10 150 90");
+  cluster(0x0101, 0x0102);
+  CHECK(open_be() == 0);
+  run(500);
+  B->area_info(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &ai);
+  CHECK(ai.arrow.x == 90 && ai.arrow.y == 10 && ai.arrow.w == 60 && ai.arrow.h == 80);
+  B->area_info(C, CHS_DISPLAY_CLUSTER, CHS_AREA_GUIDANCE, &ai);
+  CHECK(ai.arrow.x == 66 && ai.arrow.y == 18 && ai.arrow.w == 100 && ai.arrow.h == 125);
+  close_be();
+  wipe();
+  set_pref("family", "bmw-6wb");
+  set_pref("most_tx", "0");
+  set_pref("hud_box_2", "full");
+  cluster(0x0101, 0x0102);
+  CHECK(open_be() == 0);
+  run(500);
+  B->area_info(C, CHS_DISPLAY_HUD, CHS_AREA_GUIDANCE, &ai);
+  CHECK(ai.arrow.x == 66 && ai.arrow.y == 18 && ai.arrow.w == 100 && ai.arrow.h == 125);
+  close_be();
+}
+
 int main(void)
 {
   const char *h = getenv("CLUSTERHUD_HOME");
@@ -3297,11 +4091,14 @@ int main(void)
   T(t_bar);
   T(t_bar_bitmap);
   T(t_6wb_no_measure);
+  T(t_6wb_smooth);
   T(t_side_marker);
   T(t_clear_helper);
   T(t_caps_levels);
   T(t_profile_data);
   T(t_bitmap_mix);
+  T(t_shared_surface);
+  T(t_minidig_no_tx0);
   T(t_no_text_with_bitmap);
   T(t_clear_after_answers);
   T(t_bitmap_fallback);
@@ -3314,10 +4111,21 @@ int main(void)
   T(t_null_parity);
   T(t_outline);
   T(t_pr37);
+  T(t_6wb_c07);
+  T(t_6wb_camera);
+  T(t_6wb_hud_button);
+  T(t_6wb_hud_box);
+  T(t_6wb_colour_table);
+  T(t_6wb_texts);
+  T(t_6wb_cluster_strip);
+  T(t_lane_cells);
+  T(t_mini_bar);
+  T(t_mini_text_cover);
 #ifdef MOST_REAL_RENDER /* the stand-in has no pixels to compare */
   T(t_bmp_delta);
   T(t_bmp_delta16);
 #endif
+  T(t_hud_box);
   printf("%d checks, %d failed\n", g_checks, g_fail);
   return g_fail ? 1 : 0;
 }

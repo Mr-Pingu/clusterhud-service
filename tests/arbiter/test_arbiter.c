@@ -29,6 +29,8 @@
 /* claim: session, app, display, area, kinds, fresh, urgent, extended, near, active_since */
 #define C(s, app, d, a, k, f, u, ext, nr, t) \
   { (s), app, (d), (a), (k), (f), (u), (ext), (nr), 0, (t) }
+/* an overlay claim (CHS_CLAIM_OVERLAY): a fresh picture, urgency u, extended flag ext (never set by the core: it must not matter) */
+#define O(s, app, d, a, u, ext, t) { (s), app, (d), (a), KB, KB, (u), (ext), 0, 1, (t) }
 /* a plain fresh claim with the same claimed and fresh kinds */
 #define P(s, app, d, a, k, t) C(s, app, d, a, k, k, NRM, 0, 0, t)
 
@@ -394,6 +396,27 @@ static const struct tcase cases[] = {
     { C(1, "a", CL, S, KD, KD, CR, 0, 0, 10), P(2, "b", CL, M, KB, 20), P(2, "b", HU, M, KB, 20) },
     { X(CL, M, 0, ARB_WHY_COVERED, 0, 1, 0), X(HU, M, 2, ANY, KB, 0, 0), END } },
   /* ---- two displays independent ---- */
+  /* ---- rule 10: overlay claims own nothing and change nothing in rules 1-9 ---- */
+  { "r10 overlay alone owns nothing", { 0 }, 1, { O(1, "badge", HU, M, NRM, 0, 50) },
+    { E(HU, M, 0, ARB_WHY_NONE, 0), END } },
+  { "r10 newer overlay does not take the base's area", { 0 }, 2,
+    { P(1, "map", HU, M, KB, 10), O(2, "badge", HU, M, NRM, 0, 50) },
+    { E(HU, M, 1, ARB_WHY_RECENT, KB), END } },
+  { "r10 CRITICAL overlay takes nothing, not even a shared area", { .shares = F5X_SHARES }, 2,
+    { P(1, "jv", HU, S, KB, 10), O(2, "badge", HU, M, CR, 0, 50) },
+    { E(HU, S, 1, ANY, KB), E(HU, M, 0, ARB_WHY_NONE, 0), END } },
+  { "r10 overlay listed first in the order is still skipped", { .order = { { 0 }, { 0, 0, "badge map" } } }, 2,
+    { P(1, "map", HU, M, KB, 10), O(2, "badge", HU, M, NRM, 0, 50) },
+    { E(HU, M, 1, ARB_WHY_ORDER, KB), END } },
+  { "r10 extended overlay covers nothing", { .shares = F5X_SHARES, .covers = F5X_COVERS }, 2,
+    { P(1, "nav", HU, G, KG, 10), O(2, "badge", HU, M, NRM, 1, 50) },
+    { X(HU, G, 1, ANY, KG, 0, 0), X(HU, M, 0, ARB_WHY_NONE, 0, 0, 0), END } },
+  { "r10 an off app's overlay leaves no OFF in the area", { .off_app = "badge" }, 1, { O(1, "badge", HU, M, NRM, 0, 50) },
+    { E(HU, M, 0, ARB_WHY_NONE, 0), END } },
+  { "r10 F5x: junction view keeps the surface, the map is covered, the badge owns nothing",
+    { .shares = F5X_SHARES, .covers = F5X_COVERS }, 3,
+    { P(1, "jv", HU, S, KB, 10), P(2, "map", HU, M, KB, 20), O(3, "badge", HU, M, NRM, 0, 50) },
+    { E(HU, S, 1, ANY, KB), X(HU, M, 0, ARB_WHY_COVERED, 0, 1, 0), END } },
   { "two displays decide independently", { .order = { { 0, "b" }, { 0, "a" } } }, 4,
     { P(1, "a", CL, S, KD, 10), P(2, "b", CL, S, KD, 20), P(1, "a", HU, S, KD, 10), P(2, "b", HU, S, KD, 20) },
     { E(CL, S, 2, ARB_WHY_ORDER, KD), E(HU, S, 1, ARB_WHY_ORDER, KD), END } },
@@ -528,6 +551,33 @@ static void run_case(const struct tcase *t)
   }
 }
 
+/* Rule 10: every case again with an overlay twin of each claim added (another session, CRITICAL, extended, newest, in the same
+ * display and area): the result must be byte-identical to the case without them. */
+static void overlay_twins(const struct tcase *t)
+{
+  struct arb_env env;
+  struct arb_claim cl[2 * MAXC];
+  struct arb_result plain, twins;
+  unsigned i;
+  build_env(&t->env, &env);
+  for (i = 0; i < t->n; i++) {
+    cl[i] = t->cl[i];
+    cl[t->n + i] = t->cl[i];
+    cl[t->n + i].session = 1000u + i;
+    cl[t->n + i].kinds = cl[t->n + i].fresh = KB;
+    cl[t->n + i].urgent = CR;
+    cl[t->n + i].extended = 1;
+    cl[t->n + i].overlay = 1;
+    cl[t->n + i].active_since = 0x7FFFFFF0u;
+  }
+  memset(&plain, 0x11, sizeof plain);
+  memset(&twins, 0x22, sizeof twins);
+  arb_decide(t->cl, t->n, &env, &plain);
+  arb_decide(cl, 2 * t->n, &env, &twins);
+  g_checks++;
+  if (memcmp(&plain, &twins, sizeof plain)) { g_fail++; printf("FAIL %s: overlay claims changed the result\n", t->name); }
+}
+
 /* Equal-rank claims do not flip when only unrelated claims change. */
 static void stability(void)
 {
@@ -573,6 +623,7 @@ int main(void)
 {
   unsigned i, nc = (unsigned)(sizeof cases / sizeof cases[0]);
   for (i = 0; i < nc; i++) run_case(&cases[i]);
+  for (i = 0; i < nc; i++) overlay_twins(&cases[i]);
   stability();
   printf("arbiter: %u cases, %d checks, %d failed\n", nc, g_checks, g_fail);
   return g_fail ? 1 : 0;

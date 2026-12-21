@@ -32,6 +32,12 @@ struct chs_profile_bitmap {
   uint8_t  video, video_codecs, video_decode;
   uint8_t  layer16;            /* 1: a 0x83 picture may go as a layer of the changed pixels on the second picture surface (the F54 HUD draws it over the first, opaque); switch bmp_delta16 */
   uint8_t  nominal_fixed;      /* 1: the nominal box is the profile's, never replaced by what ImageGetSize answers (6WB SIDE: 256 x 116) */
+  uint8_t  covers_street;      /* 1: the slot lies under the GUIDANCE street text, which the unit draws over the picture (6WB cluster
+                                * display, road icon 0x18 / 0x19): the street is emptied while a picture is up, written again after */
+  uint8_t  show_answered;      /* 1: a picture is shown only after the unit answered its last segment (6WB cluster strip: shown before
+                                * that, it stayed hidden until the frame was drawn again for another reason) */
+  uint8_t  smooth;             /* format 0x81 with a fixed cut: Lee's sigma filter before it, stray pixels joined after (0.5.12;
+                                * render/c05.c); 0 = off (the switch bmp_smooth overrides it) */
 };
 
 struct chs_profile_area {
@@ -47,7 +53,11 @@ struct chs_profile_area {
   struct chs_box box;          /* MOST: where BMW's own arrow sits inside buf_w x buf_h; others: drawing box */
   uint16_t buf_w, buf_h;       /* MOST: the whole picture buffer a drawing may use; 0 = measured, until then the box's far corner */
   uint8_t  src;                /* CHS_SRC_* of box / buf_w / buf_h: 0 = CHS_SRC_PROFILE, CHS_SRC_GUESSED for a documented guess */
-  uint8_t  reserved4[3];
+  uint8_t  lane_rows;          /* MOST GUIDANCE: rows below buf_h that map onto the unit's lane cells (lane_cell), with the switch
+                                * lane_cells; 0 none */
+  uint8_t  reserved4[2];
+  uint16_t lane_cell[2];       /* the two lane cells, drawn in turn (hidden one drawn, shown, the other hidden) */
+  int16_t  lane_dx, lane_dy;   /* a point (x, y) of the band is (x + lane_dx, y + lane_dy) in the lane cell */
   struct chs_profile_bitmap bmp;
 };
 
@@ -100,7 +110,9 @@ struct chs_profile {
 #define CHS_QUIRK_C05_BGR          0x0100u /* C05 0x83 pictures show red and blue swapped: sent blue first (MINI digital) */
 #define CHS_QUIRK_FRAMES_EXCL      0x0400u /* the guidance frame and the junction view (MAP) never show together: the map wins while up (MINI digital) */
 #define CHS_QUIRK_KOMBI_NAV        0x0200u /* the cluster shows pictures only with its navigation view selected: E0/0 702 Set 0x0400 first (MINI digital) */
+#define CHS_QUIRK_FRAME_SWITCH     0x2000u /* frame 3 is shown by switching frame 1 to it (20E 0001 0003) and hidden by switching back, not by SetVisibility (Rolls-Royce NBT, car) */
 #define CHS_QUIRK_BMP_SWAP         0x0800u /* bitmaps: every picture whole, into the hidden one of the two surfaces, then shown with its frame and swapped (6WB HUD, car) */
+#define CHS_QUIRK_PIC_HIDES_GUIDANCE 0x1000u /* a picture (SIDE or MAP) lies over the guidance frame: the frame is hidden while one is up and drawn again after it (MINI F5x HUD) */
 
 const struct chs_profile *chs_profile_find(const char *family); /* NULL if unknown */
 const struct chs_profile *chs_profile_generic(uint8_t transport);

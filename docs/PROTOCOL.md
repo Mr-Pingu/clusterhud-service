@@ -38,7 +38,7 @@ Every request below is answered with `ACK {code}` unless another answer is named
 
 | Type | Payload | Answer | Notes |
 |---|---|---|---|
-| `CLAIM` | `chs_m_where` (display, area, kinds, flags) | ACK | A second claim for the same area replaces the first |
+| `CLAIM` | `chs_m_where` (display, area, kinds, flags) | ACK | A second claim for the same area replaces the first. `flags`: `CHS_CLAIM_*`; bits 8–15 are an overlay's z (`CHS_CLAIM_Z`). Combinations that `chs_claim_flags_ok()` refuses are `CHS_E_ARG`; bits nobody defined are ignored |
 | `RELEASE` | `chs_m_where` (display, area) | ACK | |
 | `URGENT` | `chs_m_where` (display, area, level, ms) | ACK | `ms` is cut to 15000 |
 | `GUIDANCE` | `chs_guidance` | ACK | Latest wins. Needs no claim: with none it is ranking data only |
@@ -51,8 +51,20 @@ Every request below is answered with `ACK {code}` unless another answer is named
 | `PREF_GET` | `chs_m_pref` (key) | `PREF {chs_m_pref}` | Empty value = not set |
 | `PREF_SET` | `chs_m_pref` | ACK | Empty value removes the switch. Key: `[a-z0-9_-]{1,31}` |
 | `SEEN` | `chs_m_seen` | none | Works with session 0. MOST messages another process saw: see "Factory signs" below |
+| `OVERLAY_REQ` (17) | `chs_m_where` (display, area) | `OVERLAY {chs_m_overlay}` (71), or `ACK {CHS_E_NO_CLAIM}` when the session has no overlay claim there, `ACK {CHS_E_ARG}` for a display or area out of range | Needs the session. Only services with `CHS_FEAT_OVERLAY` know it; older ones answer `ACK {CHS_E_UNSUPPORTED}` as any unknown type |
 
 Content sent for an area the session does not own now is kept and returns `CHS_OK`; ownership is told by events. Content for an area never claimed returns `CHS_E_NO_CLAIM`.
+
+Overlay claims (`CHS_CLAIM_OVERLAY`, `ARCHITECTURE.md` "Overlays") send their picture with `BITMAP` into the area they claimed, like any
+other. Where an overlay stands is answered by `OVERLAY_REQ` with `chs_m_overlay {display, area, reserved u16, chs_overlay_info}`
+(32 bytes): shown over a base, alone or hidden, why, the base's area and app, its rank in the stack (0 the lowest drawn) and the
+**canvas**, the box its picture is placed against and cut to (the base's picture box; alone or before its first picture, the area's
+nominal box). An overlay's picture is in display coordinates; `CHS_BMP_FROM_RIGHT` / `CHS_BMP_FROM_BOTTOM` measure x / y from the
+canvas's right / bottom edge. The answer is about the last decision, so a claim made since then reads hidden with reason none. Events to
+an overlay carry `CHS_EVD_OVERLAY` (0x80) in `detail`: OWNED / RESUMED with 0x80 + how it is shown (1 over a base, 2 alone), PREEMPTED
+with 0x80 + `CHS_OVL_WHY_*` (`app` the base, or for "too many" the lowest overlay shown; not sent when only its own picture went, nor
+for factory output, which `FACTORY` tells), CAPS_CHANGED with 0x80 when the canvas changed or it went from over a base to alone or back,
+BITMAP_FREE with 0x80 when a composite with its picture went out. The library asks `OVERLAY_REQ` again after each of them.
 
 ## Factory signs (`SEEN`)
 

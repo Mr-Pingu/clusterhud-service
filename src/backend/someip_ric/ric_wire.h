@@ -84,7 +84,8 @@ unsigned ric_frame(uint8_t *out, unsigned cap, uint16_t method, uint16_t session
 unsigned ric_string(uint8_t *out, unsigned cap, const char *utf8, unsigned max_chars);
 
 /* Payloads of the documented calls. Each returns its length, 0 if cap is too small. */
-unsigned ric_pl_create(uint8_t *out, unsigned cap);          /* "BMW.IC.Guidance", "ICGuidanceControl", "", 3, 3, 1 */
+unsigned ric_pl_create(uint8_t *out, unsigned cap, int own);  /* own 0: "BMW.IC.Guidance", "ICGuidanceControl", "", 3, 3, 1;
+                                                                 * own 1: ..., "ICGuidanceController", "BMW AG", 3, 2, 16 */
 unsigned ric_pl_handle(uint8_t *out, unsigned cap, uint32_t handle); /* ric_initialize, ric_dispose */
 
 /* ---- receive side: TCP stream -> messages ---- */

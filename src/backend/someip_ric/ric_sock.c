@@ -23,7 +23,10 @@ static struct {
   int  (*bind_)(int, const void *, unsigned);
   chs_getpeername_fn getpeername_;
   chs_getsockname_fn getsockname_;
-  uint32_t src;
+  uint32_t src;                        /* the source address the sockets bind to, 0 none (the unit's own) */
+  uint8_t  src_set;                    /* CHS_SOURCE_ADDR named it (the default does not replace it) */
+  uint8_t  src_soft;                   /* the default's address: when it cannot be bound the unit's own address is taken */
+  uint8_t  src_missing;                /* the last bind to the default's address failed (the alias is not on the interface) */
   int  ready;
 } K;
 
@@ -83,41 +86,69 @@ int ric_sock_load(void)
     if (!K.socket_ || !K.connect_ || !K.send_ || !K.recv_ || !K.getpeername_) return -1;
     *(void **)&K.sendto_ = dlsym(h, "sendto");           /* [U] may stay NULL: UDP then fails */
     *(void **)&K.getsockname_ = dlsym(h, "getsockname"); /* [U] */
-    *(void **)&K.bind_ = dlsym(h, "bind");               /* [U] only needed with CHS_SOURCE_ADDR */
+    *(void **)&K.bind_ = dlsym(h, "bind");               /* [U] only needed with a source address */
   }
 #endif
   {
     /* CHS_SOURCE_ADDR "a.b.c.d": every SOME/IP socket (B006, B009, service discovery) leaves from this address, as NBT-AAD's
      * 160.48.199.120 does, so the cluster sees us as a client of our own and not as BMW's navigation (which holds the
-     * head unit's own address). The address must exist on the interface (the installer adds the alias). */
+     * head unit's own address). "unit" (or "0"): the unit's own address, also over ric_sock_source_default(). The address must
+     * exist on the interface: CarPlay Advanced's boot.sh adds the alias (docs/PIP_MODELS.md section 5). */
     const char *a = getenv("CHS_SOURCE_ADDR");
     char buf[32];
     unsigned n = 0;
     int len_ok = 0;
     uint16_t port;
     K.src = 0;
+    K.src_set = 0;
     if (a && *a) {
+      K.src_set = 1;                   /* named: the default below never replaces it */
+      if (!strcmp(a, "unit") || !strcmp(a, "0")) a = "";
       while (a[n] && n < sizeof buf - 3) { buf[n] = a[n]; n++; }
       len_ok = a[n] == 0;
       buf[n++] = ':';                  /* ric_parse_addr wants a port: a dummy one */
       buf[n++] = '1';
       buf[n] = 0;
-      if (!len_ok || ric_parse_addr(buf, &K.src, &port) != 0) K.src = 0;
+      if (n > 2 && (!len_ok || ric_parse_addr(buf, &K.src, &port) != 0)) K.src = 0;
     }
   }
   K.ready = 1;
   return 0;
 }
 
-/* bound to the source address when one is set; -1 when that fails (the socket is not used) */
+/* bound to the source address when one is set; -1 when that fails (the socket is not used). The default's address
+ * (ric_sock_source_default) is soft: when it cannot be bound the socket stays with the unit's own address, so that the
+ * guidance still reaches the cluster, and ric_sock_source_missing() says so. */
 static int bind_source(int fd)
 {
   struct chs_sockaddr_in sa;
   if (!K.src) return 0;
-  if (!K.bind_) return -1;
+  if (!K.bind_) {
+    if (!K.src_soft) return -1;
+    K.src_missing = 1;
+    return 0;
+  }
   chs_sa_set(&sa, K.src, 0);
-  return K.bind_(fd, &sa, sizeof sa) == 0 ? 0 : -1;
+  if (K.bind_(fd, &sa, sizeof sa) == 0) {
+    K.src_missing = 0;
+    return 0;
+  }
+  if (!K.src_soft) return -1;
+  K.src_missing = 1;
+  return 0;
 }
+
+void ric_sock_source_default(uint32_t ip)
+{
+  if (ric_sock_load() < 0 || K.src_set) return;
+  K.src = ip;
+  K.src_soft = 1;
+  K.src_missing = 0;
+}
+
+uint32_t ric_sock_source(void) { return K.src; }
+
+int ric_sock_source_missing(void) { return K.src && K.src_missing; }
 
 /* errno says "try again later" */
 static int again(void)

@@ -59,6 +59,11 @@ extern struct fake g_fk[4];
 extern struct chs_profile g_profile;
 
 void fk_reset(void);
+/* the last picture show_bitmap got, rows packed (w x h); w = 0 when larger than FK_PIC_MAX */
+#define FK_PIC_MAX (410 * 119)
+extern uint32_t g_fk_pic[FK_PIC_MAX];
+extern unsigned g_fk_pic_w, g_fk_pic_h;
+#define FK_PX(x, y) (g_fk_pic[(y) * g_fk_pic_w + (x)])
 /* installed/allowed/available for every kind in every area of a display */
 void fk_display_all(int be, int d);
 int  fk_count(const char *needle);           /* log lines containing needle */

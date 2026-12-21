@@ -52,6 +52,9 @@
  *  - An area with nobody says why: OFF if an off_<app> claim was skipped,
  *    EITHER_OR if a claim lost all its kinds to rule 4, COVERED if hidden.
  *  - Urgency values above CRITICAL are not valid and count as normal.
+ *  - Overlay claims (arb_claim.overlay) are skipped before every rule: they own no area, so they neither win nor lose one, and they
+ *    leave no trace in an area's why (an off_<app> overlay does not make the area OFF). Rule 10 (overlay.c) decides them from this
+ *    result.
  */
 /* No system layer: the arbiter calls nothing from the C library, so it needs
  * neither src/port/chs_port.h nor sys.h; <stdint.h> comes via clusterhud.h. */
@@ -208,6 +211,7 @@ static void pick_area(const struct arb_claim *cl, const uint8_t *ix, unsigned n,
     const struct arb_claim *c = &cl[ix[j]];
     uint8_t k, k4, lv, why;
     if (c->display != d || c->area != a) continue;
+    if (c->overlay) continue; /* owns no area (rule 10) */
     if (rule1_app_off(e, c)) { saw_off = 1; continue; }
     k = rule3_usable(dp, c);
     k4 = rule4_either_or(dp, k);

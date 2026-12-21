@@ -39,6 +39,14 @@ void     ric_session_element(uint32_t id);
 /* Called each time a session opens (after ric_initialize was answered, before the guidance goes out), so that
  * resources and elements the description names can be set up again first. One hook; NULL removes it. */
 void     ric_session_hook(void (*on_open)(void *user), void *user);
+/* Called each time the cluster answers ric_create, before ric_initialize goes out: requests queued from it
+ * (ric_session_request works inside it, ric_session_preinit() is 1) reach the cluster before the instance is initialized.
+ * One hook; NULL removes it. */
+void     ric_session_prehook(void (*before_init)(void *user), void *user);
+int      ric_session_preinit(void);
+/* 1: the next ric_create makes a controller of our own (NBT-AAD's producer identity) instead of the navigation's; set by the
+ * picture-in-picture back end at open. CHS_RIC_CONTROLLER=factory / own decides instead. */
+void     ric_session_own_controller(uint8_t on);
 /* Where the cluster's display sink points (the selection of B009 event 8001: 0 HUD, 1 cluster; 0xFF unknown). Used
  * for navi_here on either-or families. Set by the picture-in-picture back end. */
 void     ric_session_sink(uint8_t selection);

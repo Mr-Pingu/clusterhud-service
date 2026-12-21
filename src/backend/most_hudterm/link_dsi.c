@@ -206,7 +206,8 @@ static void onData(void *self, void *is)
     uint32_t an = rd32(p + 28), w = g_wr;
     struct rxe *e;
     if (32 + an > len) an = 0;
-    if (fb != MOST_FB_HUD && fb != 0x24) return; /* the terminal, and AuxiliaryInput for day / night */
+    /* the terminal, AuxiliaryInput for day / night, and the navigation's GPS (Vehicle 52/00 C17) for the 6WB HUD's warnings */
+    if (fb != MOST_FB_HUD && fb != 0x24 && !(fb == 0x52 && p[17] == 0 && rd16(p + 18) == 0xC17)) return;
     if (w - g_rd >= RING) {
       g_lost++;
       return;

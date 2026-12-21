@@ -35,6 +35,14 @@ int  ric_tcp_local(int fd, uint32_t *ip, uint16_t *port);
 int  ric_udp_open(void);
 int  ric_udp_send(int fd, uint32_t ip, uint16_t port, const void *buf, unsigned n);
 
+/* The source address every later socket binds to (host order), unless CHS_SOURCE_ADDR names one ("unit" = the unit's
+ * own address). Taken by the picture-in-picture back end: 160.48.199.120, NBT-AAD's producer address, or its pref source_addr. Soft: when the
+ * address is not on the interface the sockets keep the unit's own address. */
+void     ric_sock_source_default(uint32_t ip);
+/* The source address in use (0: the unit's own) and whether the last bind to it failed (1: talking from the unit's own). */
+uint32_t ric_sock_source(void);
+int      ric_sock_source_missing(void);
+
 /* "a.b.c.d:port" -> ip/port in host order. 0 on success. */
 int  ric_parse_addr(const char *s, uint32_t *ip, uint16_t *port);
 

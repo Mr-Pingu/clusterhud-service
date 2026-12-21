@@ -72,6 +72,7 @@ int main(void)
 #include "../src/profile/g30_high.c"
 #include "../src/profile/g30_mid.c"
 #include "../src/profile/rr_bo.c"
+#include "../src/profile/rr_nbt.c"
 #include "../src/profile/supra_mid.c"
 
 static const char *kManNames[] = { "none", "depart", "continue", "turn", "uturn", "keep", "merge", "rampon", "rampoff", "fork",

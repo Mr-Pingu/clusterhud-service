@@ -5,8 +5,9 @@
  * screen (head unit; docs/PIP_MODELS.md section 6): the head unit's graphics configuration
  * (/lib/graphics/omap5430_ES2_0/graphics-*.conf, started by /bin/start_screen.sh) gives QNX Screen two displays:
  * display 1 the central display (800x480 ... 1920x720 by coding) and display 2, always 800 x 480 @ 60 on the head
- * unit (hostname hu-omap), framebuffer class "framebuffer2" on pipeline 2. 800x480 is the frame the cluster's capture
- * takes, so the second entry of the context's display list is the video link. We put an application window of our
+ * unit (hostname hu-omap), framebuffer class "framebuffer2" on pipeline 2. Display 2 is the cluster's video link: its
+ * port sends RGBA over RGB (libwfdcfg.so, enable_rgba_over_rgb = 1 on port 2), 800 -> 1152 x 480 at 24 bit, the frame
+ * the cluster captures. The second entry of the context's display list is taken to be display 2. We put an application window of our
  * own on it, made the way the head unit's own navigation makes its video window (a car's capture, reference only):
  *   screen_create_context(WINDOW MANAGER; CHS_PIP_SCREEN_CONTEXT=0: APPLICATION) -> DISPLAY_COUNT, DISPLAYS -> the second entry, checked to be 800x480 (SIZE)
  *   -> screen_create_window -> DISPLAY, VISIBLE 0, ID_STRING, FORMAT RGBA8888, USAGE READ|WRITE, BUFFER_SIZE, SIZE,
@@ -29,9 +30,12 @@
  *   - invisible until the first frame and again after pip_out_hide(): the window must not cover the navigation's own
  *     picture-in-picture map while we show nothing (pip.c hides it when playing stops or BMW's navigation takes over).
  * Not verified by us on a car (docs/PIP_MODELS.md section 10): that this window is what the video link shows; what the
- * manager does with it; how the header row's bytes arrive over an RGB link.
+ * manager does with it. (All four bytes of a pixel travel: see section 6.)
  * A frame goes out whole from pip_out_begin(): one copy into the back buffer (row by row when the stride is not 3200)
- * and one screen_post_window. pip_out_pump() has nothing to do for the screen; pip_out_busy() stays 0.
+ * and one screen_post_window. The window is shown as NBT-AAD's car-verified producer shows it: the first frame is posted
+ * while the window is invisible, 200 ms later (pip_out_pump, on pip_out_now's clock) TRANSPARENCY, GLOBAL_ALPHA, ZORDER and
+ * VISIBLE 1 are set and the context is flushed; after each later post VISIBLE, ZORDER and DISPLAY are read back and set
+ * again (and flushed) when the window manager changed them. pip_out_busy() stays 0.
  *
  * Tests: built on the computer with CHS_PIP_SCREEN_TEST, the screen output runs against a fake libscreen named by
  * CHS_TEST_SCREEN_LIB (tests/pip/test_pip_screen.c). The ordinary host build keeps "no video output".
@@ -52,6 +56,7 @@
 #define PIP_SCREEN_BUFFERS      2
 #define PIP_SCREEN_MAX_DISPLAYS 8
 #define PIP_SCREEN_DISPLAY      1      /* the display list entry taken by default: the second */
+#define PIP_SCREEN_REVEAL_MS    200u   /* after the first post the window manager is left this long before we show the window */
 
 /* libscreen.so.1 (QNX 6.5 SP1 screen.h signatures; every name is in the .dynsym of the unit's libscreen.so.1; the
  * context, display, window and buffer handles are opaque pointers) */
@@ -70,6 +75,8 @@ typedef int (*scr_win_get_pv_fn)(void *win, int pname, void **v);
 typedef int (*scr_buf_get_pv_fn)(void *buf, int pname, void **v);
 typedef int (*scr_buf_get_iv_fn)(void *buf, int pname, int *v);
 typedef int (*scr_post_window_fn)(void *win, void *buf, int count, const int *rects, int flags);
+typedef int (*scr_win_get_iv_fn)(void *win, int pname, int *v);
+typedef int (*scr_flush_context_fn)(void *ctx, int flags);
 
 static struct {
   void *lib;
@@ -88,10 +95,16 @@ static struct {
   scr_buf_get_pv_fn buf_get_pv;
   scr_buf_get_iv_fn buf_get_iv;
   scr_post_window_fn post_window;
+  scr_win_get_iv_fn win_get_iv;
+  scr_flush_context_fn flush_context;
   void *ctx, *win;
+  uint8_t revealing;                   /* posted while hidden: shown once PIP_SCREEN_REVEAL_MS have passed */
+  uint32_t posted_at;                  /* when the first frame after hiding was posted (pip_out_now's clock) */
+  uint32_t wm_fixes;                   /* times the window manager had changed our VISIBLE / ZORDER / DISPLAY after a post */
   void *displays[PIP_SCREEN_MAX_DISPLAYS];
   uint8_t open, visible;
   char id[16];                         /* the title: the display index in the high nibble, the surface below */
+  int idx;                             /* the display list entry the window is on */
 } Q;
 #endif
 
@@ -104,6 +117,8 @@ static struct {
   uint32_t no, off;
   uint8_t  dgram[16 + PIP_OUT_PIECE];
 } O = { -1, 0, 0, 0, 0, 0, 0, { 0 } };
+
+static uint32_t g_now;                 /* the back end's clock (pip_out_now), for the window's reveal */
 
 /* what became of the frames, for the back end's log (pip_out_report) */
 static struct {
@@ -160,6 +175,7 @@ static void scr_close(void)
   Q.ctx = 0;
   Q.open = 0;
   Q.visible = 0;
+  Q.revealing = 0;
   /* the library stays loaded: dlclose is not among the verified imports, and the next open takes it again */
 }
 
@@ -195,6 +211,8 @@ static int scr_load(char *why, unsigned cap)
   SCR_SYM(buf_get_pv, "screen_get_buffer_property_pv");
   SCR_SYM(buf_get_iv, "screen_get_buffer_property_iv");
   SCR_SYM(post_window, "screen_post_window");
+  SCR_SYM(win_get_iv, "screen_get_window_property_iv");
+  SCR_SYM(flush_context, "screen_flush_context");
 #undef SCR_SYM
   return 1;
 }
@@ -278,11 +296,61 @@ static int scr_open(char *why, unsigned cap)
              r == -1 ? "get RENDER_BUFFERS" : r == -2 ? "get buffer POINTER" : "get buffer STRIDE", errno, stride);
     return 0;
   }
+  Q.idx = idx;
   Q.open = 1;
   return 1;
 }
 
-/* one frame into the back buffer, then posted whole; the window becomes visible with the first one */
+/* Shows the window after its first post, the way NBT-AAD's car-verified producer does: the frame is posted while the window is
+ * still invisible, the window manager (LayerManagerService) gets PIP_SCREEN_REVEAL_MS to handle that post, then the window
+ * must still be on the video-link display, and TRANSPARENCY, GLOBAL_ALPHA, ZORDER and VISIBLE 1 are set and the context is
+ * flushed (screen_flush_context: without it the changes wait for the next post). Called after each post and from pump. */
+static void scr_reveal(void)
+{
+  void *d = 0;
+  if (!Q.revealing || (int32_t)(g_now - Q.posted_at) < (int32_t)PIP_SCREEN_REVEAL_MS) return;
+  Q.revealing = 0;
+  if (Q.win_get_pv(Q.win, SCREEN_PROPERTY_DISPLAY, &d) != 0 || d != Q.displays[Q.idx]) {
+    pout_failed("window not on the video-link display after the first post");
+    return;
+  }
+  if (scr_set1(SCREEN_PROPERTY_TRANSPARENCY, SCREEN_TRANSPARENCY_SOURCE) != 0 ||
+      scr_set1(SCREEN_PROPERTY_GLOBAL_ALPHA, 255) != 0 || scr_set1(SCREEN_PROPERTY_ZORDER, PIP_SCREEN_ZORDER) != 0 ||
+      scr_set1(SCREEN_PROPERTY_VISIBLE, 1) != 0) {
+    pout_failed("show the window");
+    return;
+  }
+  if (Q.flush_context(Q.ctx, 1) != 0) { pout_failed("screen_flush_context"); return; }
+  Q.visible = 1;
+}
+
+/* After a post of a shown window: the window manager may have hidden or moved it (NBT-AAD checks its window after every post).
+ * What changed is set again and flushed; the count is in the report. */
+static void scr_keep(void)
+{
+  int vis = -1, z = -1;
+  void *d = 0;
+  int bad = 0;
+  if (!Q.visible) return;
+  if (Q.win_get_pv(Q.win, SCREEN_PROPERTY_DISPLAY, &d) == 0 && d != Q.displays[Q.idx]) {
+    bad = 1;
+    (void)Q.win_set_pv(Q.win, SCREEN_PROPERTY_DISPLAY, &Q.displays[Q.idx]);
+  }
+  if (Q.win_get_iv(Q.win, SCREEN_PROPERTY_ZORDER, &z) == 0 && z != PIP_SCREEN_ZORDER) {
+    bad = 1;
+    (void)scr_set1(SCREEN_PROPERTY_ZORDER, PIP_SCREEN_ZORDER);
+  }
+  if (Q.win_get_iv(Q.win, SCREEN_PROPERTY_VISIBLE, &vis) == 0 && vis != 1) {
+    bad = 1;
+    (void)scr_set1(SCREEN_PROPERTY_VISIBLE, 1);
+  }
+  if (bad) {
+    Q.wm_fixes++;
+    (void)Q.flush_context(Q.ctx, 1);
+  }
+}
+
+/* one frame into the back buffer, then posted whole; the window is shown PIP_SCREEN_REVEAL_MS after the first one */
 static int scr_show(const uint8_t *frame)
 {
   void *buf = 0;
@@ -295,18 +363,19 @@ static int scr_show(const uint8_t *frame)
   } else {
     for (y = 0; y < PIP_FRAME_H; y++) memcpy(px + (uint32_t)stride * y, frame + PIP_FRAME_W * 4u * y, PIP_FRAME_W * 4u);
   }
-  if (!Q.visible) {
-    /* the z-order again at each start: the window manager may have moved the window while it was hidden */
-    (void)scr_set1(SCREEN_PROPERTY_ZORDER, PIP_SCREEN_ZORDER);
-    if (scr_set1(SCREEN_PROPERTY_VISIBLE, 1) == 0) Q.visible = 1;
-    else pout_failed("set VISIBLE 1");
-  }
   rect[0] = 0;
   rect[1] = 0;
   rect[2] = (int)PIP_FRAME_W;
   rect[3] = (int)PIP_FRAME_H;
   if (Q.post_window(Q.win, buf, 1, rect, 0) != 0) { pout_failed("screen_post_window"); return -1; }
   R.shown++;
+  if (Q.visible) scr_keep();
+  else if (!Q.revealing) {
+    Q.revealing = 1;
+    Q.posted_at = g_now;
+  } else {
+    scr_reveal();
+  }
   return 0;
 }
 #endif
@@ -374,16 +443,23 @@ int pip_out_begin(const uint8_t *frame, uint32_t frame_no)
 void pip_out_hide(void)
 {
 #ifdef PIP_SCREEN
+  Q.revealing = 0;
   if (Q.open && Q.visible) {
     (void)scr_set1(SCREEN_PROPERTY_VISIBLE, 0);
+    (void)Q.flush_context(Q.ctx, 1);
     Q.visible = 0;
   }
 #endif
 }
 
+void pip_out_now(uint32_t now_ms) { g_now = now_ms; }
+
 void pip_out_pump(void)
 {
   unsigned k;
+#ifdef PIP_SCREEN
+  if (Q.open) scr_reveal();
+#endif
   if (!O.open || !O.frame) return;
   for (k = 0; k < PIP_OUT_PIECES && O.off < PIP_FRAME_BYTES; k++) {
     uint32_t n = PIP_FRAME_BYTES - O.off;
@@ -408,12 +484,16 @@ int pip_out_busy(void) { return O.frame != 0; }
 void pip_out_report(char *b, unsigned cap)
 {
   int vis = -1;
+  char wm[48];
+  wm[0] = 0;
 #ifdef PIP_SCREEN
   if (Q.open) vis = Q.visible;
+  if (Q.wm_fixes) snprintf(wm, sizeof wm, ", set again after the window manager %u times", (unsigned)Q.wm_fixes);
 #endif
   if (R.call)
-    snprintf(b, cap, "%u frames out, %u failed (last: %s, errno %d)%s", (unsigned)R.shown, (unsigned)R.failed, R.call, R.err,
-             vis < 0 ? "" : vis ? ", window visible" : ", window hidden");
+    snprintf(b, cap, "%u frames out, %u failed (last: %s, errno %d)%s%s", (unsigned)R.shown, (unsigned)R.failed, R.call, R.err,
+             vis < 0 ? "" : vis ? ", window visible" : ", window hidden", wm);
   else
-    snprintf(b, cap, "%u frames out, none failed%s", (unsigned)R.shown, vis < 0 ? "" : vis ? ", window visible" : ", window hidden");
+    snprintf(b, cap, "%u frames out, none failed%s%s", (unsigned)R.shown, vis < 0 ? "" : vis ? ", window visible" : ", window hidden",
+             wm);
 }

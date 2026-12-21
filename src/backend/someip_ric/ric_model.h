@@ -60,7 +60,9 @@ struct ric_model {
   uint8_t  n_lanes;
   uint8_t  dist_unit;    /* CHS_UNIT_* of dist_tenths */
   uint8_t  no_dist;      /* 1: the guidance has no distance (CHS_DIST_NONE): no distance text or unit is sent, dist_* are 0 */
-  uint8_t  reserved[3];
+  uint8_t  blank_dist;   /* 1: the distance model is sent with an empty text and its bar hidden (the picture-in-picture
+                          * placeholder: the map alone, as NBT-AAD's cluster map shows it; docs/PIP_MODELS.md section 7) */
+  uint8_t  reserved[2];
   uint32_t dist_tenths;  /* distance in tenths of dist_unit ("1.4 km" = 14, "350 m" = 3500) */
   uint32_t distance_m;   /* the same in metres, for thresholds (CHS_DIST_NONE with no_dist) */
   uint32_t index;        /* the app's maneuver counter */

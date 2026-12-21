@@ -234,9 +234,14 @@ void detect_on_size_error(struct most_ctx *c, struct most_term *t, uint8_t code)
  * its shorter side (at most 100), centred across, two thirds down the room left. 120 x 72 gives (35,15)-(85,65), the F54's MINI
  * box; a buffer that holds the 6WA box gets the 6WA box. 0 x 0 is what the F54 answers for a handle that is no instance (2026-11-13):
  * nothing changes. The 6WB's HUD terminal 82/02 (1.3.9, fitBox2): a buffer smaller than the plane's 221 x 158 gets the 4:5 box as
- * large as fits with 1/8 left free, centred. Divisions by constants only. */
+ * large as fits with 1/8 left free, centred; except 120 x 72, which one F33 LCI answers and where its HUD draws BMW's arrow in a
+ * square 72 x 72 at x 24 (pixels are square there). Divisions by constants only. */
 void fit_box(struct most_ctx *c, struct most_term *t, uint32_t w, uint32_t h)
 {
+  if (t->box_user) {
+    most_log(c, 1, "most: 82/%02x picture buffer %u x %u: the box stays the switch's", t->inst, (unsigned)w, (unsigned)h);
+    return;
+  }
   if (!w && !h) {
     most_log(c, 1, "most: 82/%02x picture buffer is 0 x 0 (not created, or not a picture here): the box stays", t->inst);
     return;
@@ -248,6 +253,18 @@ void fit_box(struct most_ctx *c, struct most_term *t, uint32_t w, uint32_t h)
   if (c->set6wb) {
     int W, H, dw, dh;
     if (t->inst != 2 || (w >= 221 && h >= 158)) return; /* the cluster's plane, or the full plane: the box stays */
+    if (w == 120 && h == 72) {
+      /* the HUD's picture cells 0x1f / 0x20 as one F33 LCI answers them: 120 x 72 of square pixels, BMW's arrow in the middle 72
+       * columns (x 24..95, rows 0..71) */
+      t->box.x = 24;
+      t->box.y = 0;
+      t->box.w = 72;
+      t->box.h = 72;
+      t->box_src = CHS_SRC_MEASURED;
+      most_log(c, 1, "most: 82/02 arrow box (24,0) 72x72, the square middle of its 120 x 72 cell");
+      most_changed(c, CHS_CHG_CAPS);
+      return;
+    }
     W = (int)(w - (w >> 3));
     H = (int)(h - (h >> 3));
     if (H * 4 <= W * 5) {

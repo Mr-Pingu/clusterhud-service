@@ -151,3 +151,26 @@ void prefs_load(struct arb_env *env, const struct svc_session *sess, struct pref
   f->log = 1;
   if (prefs_get("log", val, sizeof val) == 0 && val[0] >= '0' && val[0] <= '2') f->log = (uint8_t)(val[0] - '0');
 }
+
+void prefs_load_overlay(struct ovl_env *o, const struct svc_session *sess)
+{
+  unsigned d, i, nb = 0;
+  char key[40], val[168];
+  memset(o->order, 0, sizeof o->order);
+  memset(o->base_off, 0, sizeof o->base_off);
+  for (d = 0; d < CHS_DISPLAYS; d++) {
+    chs_scopy(key, "order_", sizeof key);
+    chs_scat(key, k_display[d], sizeof key);
+    chs_scat(key, "_overlay", sizeof key);
+    val[0] = 0;
+    prefs_get(key, val, sizeof val);
+    load_order(o->order[d], val);
+  }
+  for (i = 0; i < SVC_MAX_SESSIONS; i++) {
+    if (!sess[i].used) continue;
+    chs_scopy(key, "overlay_off_", sizeof key);
+    chs_scat(key, sess[i].app, sizeof key);
+    if (nb < ARB_ORDER_MAX && exists(key)) chs_scopy(o->base_off[nb++], sess[i].app, 16);
+  }
+  o->near_off = (uint8_t)exists("overlay_near_off");
+}

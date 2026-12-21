@@ -41,6 +41,9 @@ struct pip_ctx {
   uint8_t  state, reached, sel, answered;
   uint8_t  factory, avail_last, out_state, res_ok;
   uint8_t  playing, element_on, pending, measured, sd_wrapped;
+  uint8_t  res_pre;    /* checkResource + setResource went out for this instance (before its ric_initialize when the sink
+                        * had answered by then, else with the first picture) */
+  uint8_t  src_logged; /* 0 not yet, 1 from the producer address, 2 from the unit's own (alias missing) */
   uint16_t sink_w, sink_h, frame_id, session, sd_session;
   uint16_t res_w, res_h;
   uint32_t sink_ip, sd_ip;
@@ -154,10 +157,13 @@ static int pip_setup(struct pip_ctx *p)
   uint8_t d = pip_display_of(p->sel);
   if (d >= CHS_DISPLAYS || !ric_session_ready() || (p->factory >> d) & 1u) return -1;
   if (ric_session_room() < 3u * (RIC_HDR + sizeof pl)) return -1;
-  n = pip_pl_check(pl, sizeof pl, ric_session_handle());
-  if (!n || ric_session_request(PIP_M_CHECK_RES, pl, n) < 0) return -1;
-  n = pip_pl_resource(pl, sizeof pl, ric_session_handle(), PIP_BACK_W, PIP_BACK_H);
-  if (!n || ric_session_request(PIP_M_SET_RES, pl, n) < 0) return -1;
+  if (!p->res_pre) {
+    n = pip_pl_check(pl, sizeof pl, ric_session_handle());
+    if (!n || ric_session_request(PIP_M_CHECK_RES, pl, n) < 0) return -1;
+    n = pip_pl_resource(pl, sizeof pl, ric_session_handle(), PIP_BACK_W, PIP_BACK_H);
+    if (!n || ric_session_request(PIP_M_SET_RES, pl, n) < 0) return -1;
+    p->res_pre = 1;                    /* set for this instance: a sink switch sends only the detailed maneuver again */
+  }
   n = pip_pl_attach(pl, sizeof pl, ric_session_handle(), PIP_RES_ID);
   if (!n || ric_session_request(PIP_M_GUIDING, pl, n) < 0) return -1;
   p->res_ok = 1;
@@ -167,6 +173,25 @@ static int pip_setup(struct pip_ctx *p)
   ric_session_element(PIP_JUNC_ID);    /* the description names it: the emulated cluster shows no picture without (docs/PIP_MODELS.md, run f2) */
   p->element_on = 1;
   return 0;
+}
+
+/* the cluster answered ric_create: the video resource is checked and set before ric_initialize, as NBT-AAD's car-verified
+ * producer does (create, checkResource, setResource, initialize, then the route with the detailed maneuver naming the
+ * resource). Only where the display sink answered (a family with picture-in-picture); elsewhere pip_setup sends all three
+ * when a picture comes. */
+static void pip_pre(void *user)
+{
+  struct pip_ctx *p = (struct pip_ctx *)user;
+  uint8_t pl[72];
+  unsigned n;
+  p->res_pre = 0;                      /* a new instance */
+  if (!p->reached || p->factory) return;
+  n = pip_pl_check(pl, sizeof pl, ric_session_handle());
+  if (!n || ric_session_request(PIP_M_CHECK_RES, pl, n) < 0) return;
+  n = pip_pl_resource(pl, sizeof pl, ric_session_handle(), PIP_BACK_W, PIP_BACK_H);
+  if (!n || ric_session_request(PIP_M_SET_RES, pl, n) < 0) return;
+  p->res_pre = 1;
+  PLOG(p, 1, "pip: video resource set before the guidance instance is initialized (handle 0x%x)", (unsigned)ric_session_handle());
 }
 
 /* a session (re)opened: the resource and the detailed maneuver's reference first, before the guidance goes out */
@@ -367,6 +392,43 @@ static int pip_open(const struct chs_env *env, void **ctx)
   p->out_state = (uint8_t)pip_out_open(p->st.out_name, sizeof p->st.out_name, p->st.out_why, sizeof p->st.out_why);
   p->st.out_state = p->out_state;
   ric_session_hook(pip_on_open, p);
+  ric_session_prehook(pip_pre, p);
+  /* NBT-AAD's car-verified producer: every SOME/IP socket from an address of its own, 160.48.199.120 (the subscription, B009 and
+   * B006), with a guidance controller of its own; the unit's own address and the navigation's controller stay BMW's navigation's.
+   * The pref source_addr ("a.b.c.d") names another address: CarPlay Advanced's boot.sh writes 160.48.199.121 when NBT-AAD is
+   * installed, since NBT-AAD adds .120 while it plays and refuses to start when .120 is already there. CHS_SOURCE_ADDR /
+   * CHS_RIC_CONTROLLER decide over both. */
+  {
+    uint32_t src = PIP_PRODUCER_IP;
+    char v[32];
+    if (p->env.pref && p->env.pref("source_addr", v, sizeof v) == 0 && v[0]) {
+      uint32_t a = 0, part = 0, dots = 0, digits = 0;
+      const char *q = v;
+      for (;; q++) {
+        if (*q >= '0' && *q <= '9' && digits < 3) {
+          part = part * 10u + (uint32_t)(*q - '0');
+          digits++;
+          continue;
+        }
+        if ((*q == '.' || !*q) && digits && part < 256u) {
+          a = a << 8 | part;
+          part = digits = 0;
+          if (!*q || ++dots > 3) break;
+          continue;
+        }
+        dots = 9; /* not an address */
+        break;
+      }
+      if (dots == 3) {
+        src = a;
+        PLOG(p, 1, "pip: producer address %s (pref source_addr)", v);
+      } else {
+        PLOG(p, 0, "pip: pref source_addr \"%s\" is not an address: 160.48.199.120", v);
+      }
+    }
+    ric_sock_source_default(src);
+  }
+  ric_session_own_controller(1);
   ric_session_sink(PIP_SEL_NONE);
   PLOG(p, 1, "pip: open, output %s%s%s", p->st.out_name, p->out_state == 1 ? "" : " (not available: ",
        p->out_state == 1 ? "" : p->st.out_why);
@@ -379,6 +441,8 @@ static void pip_close(void *ctx)
   struct pip_ctx *p = (struct pip_ctx *)ctx;
   if (p->playing) pip_unplay(p);
   ric_session_hook(0, 0);
+  ric_session_prehook(0, 0);
+  ric_session_own_controller(0);
   if (p->fd >= 0) pip_subscribe_ttl(p, 0);   /* the cluster stops sending to a socket that is going */
   if (p->fd >= 0) ric_tcp_close(p->fd);
   if (p->ufd >= 0) ric_tcp_close(p->ufd);
@@ -415,6 +479,22 @@ static void pip_tick(void *ctx)
       p->st.connects++;
       ric_rx_reset(&p->rx);
       if (!p->reached) PLOG(p, 1, "pip: display sink reached");
+      {
+        uint32_t src = ric_sock_source();
+        uint8_t how = (uint8_t)(!src ? 3 : ric_sock_source_missing() ? 2 : 1);
+        if (how != p->src_logged) {
+          p->src_logged = how;
+          if (how == 1)
+            PLOG(p, 1, "pip: talking from %u.%u.%u.%u", (unsigned)(src >> 24), (unsigned)((src >> 16) & 255u),
+                 (unsigned)((src >> 8) & 255u), (unsigned)(src & 255u));
+          else if (how == 2)
+            PLOG(p, 0, "pip: %u.%u.%u.%u is not on the unit (no alias on vlan73): talking from the unit's own address, "
+                 "which BMW's navigation holds", (unsigned)(src >> 24), (unsigned)((src >> 16) & 255u),
+                 (unsigned)((src >> 8) & 255u), (unsigned)(src & 255u));
+          else
+            PLOG(p, 1, "pip: talking from the unit's own address (CHS_SOURCE_ADDR)");
+        }
+      }
       p->reached = 1;
       p->backoff = PIP_BACKOFF_MIN_MS;
       p->answered = 0;                 /* a new connection: the next event is answered again */
@@ -433,6 +513,7 @@ static void pip_tick(void *ctx)
     if (p->fd >= 0 && p->pending && !p->answered) pip_answer(p);
   }
   if (p->playing && !p->res_ok) (void)pip_setup(p);
+  pip_out_now(now);
   pip_out_pump();
   pip_caps_check(p);
   pip_summary(p, now);
@@ -549,6 +630,7 @@ static int pip_put(struct pip_ctx *p, uint8_t d, const struct chs_picture *pic)
   if (!p->frame_id) p->frame_id = 1;   /* the cluster wants a frame id different from the last one */
   if (pip_compose(p->frame, p->scratch, pic, w, h, p->frame_id, p->sel) < 0) return CHS_E_TOO_BIG;
   p->playing |= (uint8_t)(1u << d);
+  pip_out_now(pip_now(p));
   if (!p->res_ok) (void)pip_setup(p);   /* not ready yet: tried again on every tick */
   if (pip_out_begin(p->frame, p->frame_id) < 0) {
     p->st.frames_dropped++;

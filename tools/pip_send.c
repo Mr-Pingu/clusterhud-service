@@ -40,6 +40,7 @@
 #include "../src/profile/g30_mid.c"
 #include "../src/profile/supra_mid.c"
 #include "../src/profile/rr_bo.c"
+#include "../src/profile/rr_nbt.c"
 #include "../src/profile/mini_f5x_hud.c"
 #include "../src/profile/mini_digital.c"
 #include "../src/profile/bmw_6wa.c"

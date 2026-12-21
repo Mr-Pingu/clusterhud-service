@@ -11,6 +11,7 @@ static const struct chs_profile *const table[] = {
   &chs_profile_g30_mid,
   &chs_profile_g30_high,
   &chs_profile_rr_bo,
+  &chs_profile_rr_nbt,
   &chs_profile_supra_mid,
   &chs_profile_generic_most,
   &chs_profile_generic_someip,

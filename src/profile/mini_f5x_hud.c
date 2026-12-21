@@ -6,7 +6,9 @@
 
 const struct chs_profile chs_profile_mini_f5x_hud = {
   .family = "mini-f5x-hud",
-  .quirks = CHS_QUIRK_NO_BAR, /* Distance bar: accepted but shows nothing */
+  /* Distance bar: accepted but shows nothing. The junction view / map surface 0x13 lies over the guidance frame: while a picture is up
+   * the frame under it is hidden (0.5.19), so a picture that goes for a moment shows no old arrow and distance (car). */
+  .quirks = CHS_QUIRK_NO_BAR | CHS_QUIRK_PIC_HIDES_GUIDANCE,
   .display = {
     [CHS_DISPLAY_CLUSTER] = {
       /* Displays: HUD only (the cluster has no guidance area) */
@@ -52,6 +54,9 @@ const struct chs_profile chs_profile_mini_f5x_hud = {
           .poly_points_ctrl = 96, /* Common: 96 on the control channel, as 1.5.2 sends */
           .box = CHS_PROFILE_BOX(35, 15, 85, 65), /* GUIDANCE box (35,15)-(85,65): where BMW's arrow sits ... */
           .buf_w = 120, .buf_h = 72,              /* ... in a 120x72 buffer */
+          /* Lane cells (switch lane_cells): 9 / 10, 184x17, under the picture, drawn at y 73..89 as the 6WB HUD's, x + 32; the top
+           * row left empty (all 17 rows showed the arrows' tips faint) - one MINI's car finding, untried with this service */
+          .lane_rows = 18, .lane_cell = { 9, 10 }, .lane_dx = 32,
           /* bar 0: Distance bar accepted, shows nothing */
         },
         /* SIDE and MAP use the same surface 0x13 and exclude each other. */

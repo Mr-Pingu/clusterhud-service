@@ -148,9 +148,19 @@ static int f_drawing(void *ctx, uint8_t d, uint8_t a, const struct chs_drawing *
   if (f->rc_drawing) *lim = f->lim_drawing;
   return f->rc_drawing;
 }
+uint32_t g_fk_pic[FK_PIC_MAX];
+unsigned g_fk_pic_w, g_fk_pic_h;
 static int f_bitmap(void *ctx, uint8_t d, uint8_t a, const struct chs_picture *p, struct chs_limit *lim)
 {
   struct fake *f = ctx;
+  unsigned r, c;
+  g_fk_pic_w = g_fk_pic_h = 0; /* the picture as the back end got it, for pixel checks (it is valid only during this call) */
+  if ((unsigned)p->w * p->h <= FK_PIC_MAX) {
+    for (r = 0; r < p->h; r++)
+      for (c = 0; c < p->w; c++) g_fk_pic[r * p->w + c] = ((const uint32_t *)(const void *)((const uint8_t *)p->argb + r * p->stride))[c];
+    g_fk_pic_w = p->w;
+    g_fk_pic_h = p->h;
+  }
   rec(idx(ctx), "show_bitmap d=%u a=%u %ux%u x=%d y=%d px=%08x fl=%u col=%u", d, a, p->w, p->h, p->x, p->y, p->argb[0], p->flags,
       (unsigned)p->colours);
   if (f->rc_bitmap) *lim = f->lim_bitmap;
@@ -265,7 +275,7 @@ void arb_decide(const struct arb_claim *claims, unsigned n, const struct arb_env
       for (i = 0; i < n; i++) {
         const struct arb_claim *c = &claims[i], *b = best >= 0 ? &claims[best] : 0;
         uint8_t k;
-        if (c->display != d || c->area != a || app_off(env, c->app)) continue;
+        if (c->display != d || c->area != a || c->overlay || app_off(env, c->app)) continue; /* overlays own nothing (rule 10) */
         k = (uint8_t)(c->fresh & c->kinds & env->display[d].usable[a]);
         if (!k) continue;
         if (!b || c->urgent > b->urgent ||

@@ -25,8 +25,10 @@ void pip_out_close(void);
 /* Starts sending frame (PIP_FRAME_BYTES, row by row, 800 wide); the buffer must stay untouched until pip_out_busy()
  * is 0. 0 started, -1 not available or still sending the previous one. */
 int  pip_out_begin(const uint8_t *frame, uint32_t frame_no);
-/* Sends the next pieces. */
+/* Sends the next pieces (udp); screen: shows the window once 200 ms have passed since its first post. */
 void pip_out_pump(void);
+/* The back end's clock in ms, given before each pump: the screen window's reveal is timed on it. */
+void pip_out_now(uint32_t now_ms);
 /* Nothing of ours is shown any more (playing stopped, BMW's navigation took over): screen hides its window so the
  * navigation's own picture on that display is seen again; the next pip_out_begin() shows it. udp: nothing to do. */
 void pip_out_hide(void);

@@ -23,6 +23,7 @@ static struct {
   uint8_t *mem[2];
   int back;                            /* the buffer RENDER_BUFFERS gives */
   int posts, visible, zorder;
+  void *wdisp;                         /* the display the window was put on */
 } F;
 
 static int fs_log(const char *call, const char *fmt, ...)
@@ -139,6 +140,7 @@ int screen_set_window_property_iv(void *win, int pname, const int *v)
 }
 int screen_set_window_property_pv(void *win, int pname, void **v)
 {
+  if (pname == 11) F.wdisp = *v;
   return fs_log("win_set_pv", " %d d%d%s", pname, disp_index(*v), win == &F.win ? "" : " BAD");
 }
 int screen_set_window_property_cv(void *win, int pname, int len, const char *v)
@@ -160,6 +162,7 @@ int screen_get_window_property_pv(void *win, int pname, void **v)
 {
   if (fs_log("win_get_pv", " %d%s", pname, win == &F.win ? "" : " BAD")) return -1;
   if (pname == 37) { v[0] = &F.mem[F.back]; v[1] = &F.mem[F.back ^ 1]; }
+  if (pname == 11) *v = F.wdisp;       /* DISPLAY: where the window was put */
   return 0;
 }
 int screen_get_buffer_property_pv(void *b, int pname, void **v)
@@ -176,6 +179,18 @@ int screen_get_buffer_property_iv(void *b, int pname, int *v)
   if (pname == 44) *v = F.stride;
   return 0;
 }
+int screen_get_window_property_iv(void *win, int pname, int *v)
+{
+  if (fs_log("win_get_iv", " %d%s", pname, win == &F.win ? "" : " BAD")) return -1;
+  *v = pname == 51 ? F.visible : pname == 54 ? F.zorder : 0;
+  return 0;
+}
+int screen_flush_context(void *ctx, int flags)
+{
+  return fs_log("flush", " %d%s", flags, ctx == &F.ctx ? "" : " BAD");
+}
+/* the window manager changes our window (a test of pip_out's check after each post) */
+void fake_screen_wm(int visible, int zorder) { F.visible = visible; F.zorder = zorder; }
 int screen_post_window(void *win, void *b, int count, const int *rects, int flags)
 {
   int i = buf_index(b);

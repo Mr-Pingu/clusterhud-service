@@ -36,10 +36,13 @@ extern const struct chs_profile chs_profile_mini_f5x_hud;
 extern const struct chs_profile chs_profile_mini_digital;
 extern const struct chs_profile chs_profile_bmw_6wa;
 extern const struct chs_profile chs_profile_bmw_6wb;
+/* bmw-6wb: the three colour tables of each display, [display][table][0 day, 1 night][index] (switch navi_color_table) */
+extern const uint32_t chs_bmw_6wb_palette[2][3][2][12];
 extern const struct chs_profile chs_profile_bmw_l6bo;
 extern const struct chs_profile chs_profile_g30_mid;
 extern const struct chs_profile chs_profile_g30_high;
 extern const struct chs_profile chs_profile_rr_bo;
+extern const struct chs_profile chs_profile_rr_nbt;
 extern const struct chs_profile chs_profile_supra_mid;
 extern const struct chs_profile chs_profile_generic_most;
 extern const struct chs_profile chs_profile_generic_someip;

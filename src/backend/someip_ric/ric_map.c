@@ -153,7 +153,9 @@ uint32_t ric_model_diff(const struct ric_model *a, const struct ric_model *b)
   if (a->mclass != b->mclass || a->exit_number != b->exit_number || a->angle != b->angle || a->side != b->side ||
       a->index != b->index || a->element != b->element || a->no_dist != b->no_dist)
     d |= RIC_PART_MANEUVER;
-  if (a->dist_tenths != b->dist_tenths || a->dist_unit != b->dist_unit || a->no_dist != b->no_dist) d |= RIC_PART_DISTANCE;
+  if (a->dist_tenths != b->dist_tenths || a->dist_unit != b->dist_unit || a->no_dist != b->no_dist ||
+      a->blank_dist != b->blank_dist)
+    d |= RIC_PART_DISTANCE;
   if (strcmp(a->road, b->road) != 0) d |= RIC_PART_ROAD;
   if (a->n_lanes != b->n_lanes || memcmp(a->lanes, b->lanes, sizeof a->lanes) != 0) d |= RIC_PART_LANES;
   return d;

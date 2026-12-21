@@ -6,8 +6,9 @@
  *
  *  connection   non-blocking TCP; connect progress and reads driven from tick(); back-off 1 s doubling to 30 s
  *               after a failed connect, a drop or a silent cluster. Magic cookies from the cluster are skipped.
- *  session      ric_create ("BMW.IC.Guidance", "ICGuidanceControl", "", 3, 3, 1) -> the handle (0xC8 on every
- *               cluster seen), then ric_initialize(handle). Each step is repeated every 3 s until the cluster
+ *  session      ric_create ("BMW.IC.Guidance", "ICGuidanceControl", "", 3, 3, 1; with the picture-in-picture back end a
+ *               controller of our own: "ICGuidanceController", "BMW AG", 3, 2, 16) -> the handle (0xC8 on every cluster
+ *               seen), the pre-initialize hook's requests (the video resource), then ric_initialize(handle). Each step is repeated every 3 s until the cluster
  *               answers: it does not answer before its own start-up is done (about 40 s in the emulation).
  *               Answers are matched by SOME/IP session id; a second answer to a request already answered is
  *               counted and ignored (Supra answers everything twice, CHS_QUIRK_DOUBLE_ANSWER).
@@ -75,6 +76,8 @@ struct ric_ctx {
   uint8_t  shown_logged, want_logged;
   uint8_t  hold, placeholder;   /* hold: the picture-in-picture back end wants a guidance view; placeholder: ours is that view, no app's */
   uint32_t sum_next, sum_sent, sum_answers, sum_errors; /* the 30 s summary line */
+  uint8_t  preinit;              /* inside the pre-initialize hook: its requests go out before ric_initialize */
+  uint8_t  own;                  /* this session's instance is a controller of our own (ric_pl_create own 1) */
 };
 
 static struct ric_ctx g_ric;
@@ -83,6 +86,10 @@ static const struct ric_factory_src *g_fsrc_next;
 /* shared-session state that outlives open(): set by the picture-in-picture back end, which may open first */
 static void (*g_hook)(void *);
 static void *g_hook_user;
+static void (*g_prehook)(void *);
+static void *g_prehook_user;
+static uint8_t g_own;            /* ric_session_own_controller: our own instance, not the navigation's */
+static uint8_t g_own_env;        /* CHS_RIC_CONTROLLER: 1 factory, 2 own, 0 not set (the back ends decide) */
 static uint8_t g_sink = 0xFF;
 
 void ric_codec_use(const struct ric_codec *c) { g_codec_next = c; }
@@ -196,7 +203,9 @@ static int request(struct ric_ctx *r, uint16_t method, unsigned n)
 
 static int req_create(struct ric_ctx *r)
 {
-  unsigned n = ric_pl_create(r->frame + RIC_HDR, sizeof r->frame - RIC_HDR);
+  unsigned n;
+  r->own = g_own_env ? (uint8_t)(g_own_env == 2) : g_own;
+  n = ric_pl_create(r->frame + RIC_HDR, sizeof r->frame - RIC_HDR, r->own);
   return n ? request(r, RIC_M_CREATE, n) : -1;
 }
 
@@ -342,8 +351,17 @@ static void on_answer(struct ric_ctx *r, const struct ric_msg *m)
       r->st.model_list_len = m->full_len - 4u;
       memset(r->st.model_list, 0, sizeof r->st.model_list);
       for (i = 0; i < sizeof r->st.model_list && 4u + i < m->len; i++) r->st.model_list[i] = m->payload[4 + i];
-      if (r->handle != RIC_HANDLE_FAMILY)
+      if (r->own)
+        RLOG(r, 1, "ric: own controller, handle 0x%x", (unsigned)r->handle);
+      else if (r->handle != RIC_HANDLE_FAMILY)
         RLOG(r, 1, "ric: handle 0x%x (0x%x expected)", (unsigned)r->handle, RIC_HANDLE_FAMILY);
+      if (g_prehook) {
+        /* the picture-in-picture's resource before ric_initialize, in the order NBT-AAD's car-verified producer sets up its
+         * instance (create, checkResource, setResource, initialize) */
+        r->preinit = 1;
+        g_prehook(g_prehook_user);
+        r->preinit = 0;
+      }
       if (req_handle(r, RIC_M_INITIALIZE) == 0) enter(r, RS_INIT);
     } else {
       r->st.errors++;
@@ -490,6 +508,11 @@ static int ric_open(const struct chs_env *env, void **ctx)
   if (env) r->env = *env;
   if (ric_sock_load() < 0) return -1;
   r->prof = 0;
+  {
+    /* CHS_RIC_CONTROLLER=factory: the navigation's controller even when the picture-in-picture back end asks for our own */
+    const char *c = getenv("CHS_RIC_CONTROLLER");
+    g_own_env = (uint8_t)(c && !strcmp(c, "factory") ? 1 : c && !strcmp(c, "own") ? 2 : 0);
+  }
   if (r->env.pref && r->env.pref("family", fam, sizeof fam) == 0 && fam[0]) {
     const struct chs_profile *p = chs_profile_find(fam);
     if (p) {
@@ -733,7 +756,8 @@ static void placeholder_on(struct ric_ctx *r)
   if (!r->prof || !r->codec->complete) return;
   /* A left turn in 0 m and no road: the emulated cluster shows the picture only with a distance model (a guidance with the
    * distance left out, ric_model.no_dist, or with a blank road, drew nothing there; docs/PIP_MODELS.md section 8, run n1-n5).
-   * The picture covers the arrow; the distance box shows "0 m". */
+   * The distance model goes with an empty text and its bar hidden (blank_dist, NBT-AAD's way), so the map shows alone
+   * instead of over a "0 m" box. The picture covers the arrow. */
   memset(&g, 0, sizeof g);
   g.state = CHS_NAV_ACTIVE;
   g.maneuver = CHS_MAN_TURN;
@@ -742,6 +766,7 @@ static void placeholder_on(struct ric_ctx *r)
   g.index = 1;
   ric_map(&g, &m);
   m.element = r->element;
+  m.blank_dist = 1;
   r->dirty &= ~(uint32_t)RIC_PART_CANCEL;
   r->dirty |= r->sent_valid ? ric_model_diff(&m, &r->sent_m) : RIC_PARTS_ALL;
   r->want_m = m;
@@ -889,6 +914,16 @@ int ric_session_ready(void)
 
 uint32_t ric_session_handle(void) { return g_ric.have_handle ? g_ric.handle : 0; }
 
+int ric_session_preinit(void) { return g_ric.preinit; }
+
+void ric_session_own_controller(uint8_t on) { g_own = on ? 1 : 0; }
+
+void ric_session_prehook(void (*before_init)(void *user), void *user)
+{
+  g_prehook = before_init;
+  g_prehook_user = user;
+}
+
 int ric_session_guiding(void)
 {
   struct ric_ctx *r = &g_ric;
@@ -928,7 +963,8 @@ const struct chs_profile *ric_session_profile(void) { return g_ric.prof; }
 int ric_session_request(uint16_t method, const uint8_t *payload, unsigned n)
 {
   struct ric_ctx *r = &g_ric;
-  if (!ric_session_ready() || n > sizeof r->frame - RIC_HDR) return -1;
+  int pre = r->preinit && r->prof && r->fd >= 0 && r->have_handle && !r->factory;
+  if ((!pre && !ric_session_ready()) || n > sizeof r->frame - RIC_HDR) return -1;
   memcpy(r->frame + RIC_HDR, payload, n);
   if (request(r, method, n) < 0) return -1;
   tx_flush(r);

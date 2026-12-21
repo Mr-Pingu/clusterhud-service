@@ -41,6 +41,9 @@ uint32_t most_now(struct most_ctx *c)
   return (uint32_t)ts.tv_sec * 1000u + (uint32_t)ts.tv_nsec / 1000000u;
 }
 
+static void box_pref(struct most_ctx *c, const char *key, unsigned k);
+static void box_user_apply(struct most_ctx *c);
+
 int most_pref_word(struct most_ctx *c, const char *key, char *w, unsigned n)
 {
   unsigned i = 0;
@@ -142,10 +145,22 @@ uint16_t most_bar_handle(struct most_ctx *c, struct most_term *t)
 {
   const struct chs_profile_area *pa = area_of(c, t, CHS_AREA_GUIDANCE);
   const struct chs_profile_handles *h;
+  if (c->mini_bar && c->mini && pa && (pa->kinds & CHS_KIND_DRAWING)) { /* switch mini_bar: the set-up's bar, else 0x16 */
+    if (t->map.bar) return t->map.bar;
+    h = most_handles(c, t);
+    return h ? h->bar[1] : 0;
+  }
   if (!pa || !pa->bar || (c->prof->quirks & CHS_QUIRK_NO_BAR)) return 0;
   if (t->map.bar) return t->map.bar;
   h = most_handles(c, t);
   return h ? h->bar[0] : 0;
+}
+
+/* Rows of the lane band under the picture buffer (switch lane_cells, families with lane cells: bmw-6wb, mini-f5x-hud), 0 none */
+uint8_t most_lane_rows(struct most_ctx *c, struct most_term *t)
+{
+  const struct chs_profile_area *pa = area_of(c, t, CHS_AREA_GUIDANCE);
+  return c->lane_cells && pa && pa->lane_cell[0] && pa->lane_cell[1] ? pa->lane_rows : 0;
 }
 
 /* The picture buffer a GUIDANCE drawing may use, in its own pixels: as measured (C04 on buffer A; not on the 6WB cluster, whose plane
@@ -153,7 +168,11 @@ uint16_t most_bar_handle(struct most_ctx *c, struct most_term *t)
 void most_buffer(struct most_ctx *c, struct most_term *t, uint16_t *w, uint16_t *h, uint8_t *src)
 {
   const struct chs_profile_area *pa = area_of(c, t, CHS_AREA_GUIDANCE);
-  if (t->buf_w && t->buf_h && !(c->set6wb && t->inst != 2)) {
+  if (t->box_user && t->ubuf_w && t->ubuf_h) { /* hud_box mini / 6wa: their buffer, whatever was measured */
+    *w = t->ubuf_w;
+    *h = t->ubuf_h;
+    *src = CHS_SRC_PROFILE;
+  } else if (t->buf_w && t->buf_h && !(c->set6wb && t->inst != 2)) {
     *w = t->buf_w;
     *h = t->buf_h;
     *src = CHS_SRC_MEASURED;
@@ -167,6 +186,12 @@ void most_buffer(struct most_ctx *c, struct most_term *t, uint16_t *w, uint16_t 
     *h = (uint16_t)(y1 > 0 ? y1 : 0);
     *src = t->box_src == CHS_SRC_PROFILE && pa && pa->box.w ? CHS_SRC_PROFILE : CHS_SRC_GUESSED;
   }
+  if (t->box_user) { /* the user's box always fits in what the app may draw on */
+    int32_t x1 = (int32_t)t->box.x + t->box.w, y1 = (int32_t)t->box.y + t->box.h;
+    if (x1 > *w) *w = (uint16_t)x1;
+    if (y1 > *h) *h = (uint16_t)y1;
+  }
+  *h = (uint16_t)(*h + most_lane_rows(c, t)); /* the lane band continues the area downwards */
 }
 
 /* The default handles of a terminal: its display's in the profile (the display bound to it, else the one with its instance), else the
@@ -233,6 +258,7 @@ void most_bind_terms(struct most_ctx *c)
       }
     }
   }
+  box_user_apply(c);
   for (i = 0; i < 2; i++) c->term[i].host = c->link->host_of[i];
 }
 
@@ -248,6 +274,7 @@ void most_set_profile(struct most_ctx *c, const struct chs_profile *p, uint8_t s
   c->prof = p;
   c->source = source;
   c->set6wb = (uint8_t)chs_seq(p->family, "bmw-6wb");
+  c->mini = (uint8_t)chs_seq(p->family, "mini-f5x-hud");
   most_log(c, 1, "most: family %s (%s, %s)", p->family,
            source == CHS_SRC_MEASURED ? "measured" : source == CHS_SRC_PROFILE ? "profile" : "guessed", why);
   for (i = 0; i < 2; i++) {
@@ -297,9 +324,29 @@ static void read_prefs(struct most_ctx *c)
   /* most_mix (on by default): on MOST High only the bitmap goes MOST High, the small calls on the control channel, as the BMW
    * navigation and Wayglass send them (2026-12-10: arrows seconds late with everything on type 1 while driving); most_mix 0:
    * every call with the MOST High type (2026-12-09 parked, type 1 redrew the guidance in 480 ms against type 0's 1200 ms) */
-  c->tx_mix = (uint8_t)!(most_pref_word(c, "most_mix", w, sizeof w) == 0 && w[0] == '0' && !w[1]);
+  c->tx_mix = 1;
+  if (most_pref_word(c, "most_mix", w, sizeof w) == 0 && (w[0] == '0' || w[0] == '2') && !w[1]) c->tx_mix = (uint8_t)(w[0] - '0');
   if (!c->tx_mix) most_log(c, 1, "most: every call with the MOST High type (switch most_mix 0)");
+  if (c->tx_mix == 2) most_log(c, 1, "most: small calls on type 0 beside the pictures as well (switch most_mix 2)");
   c->sel_poll = (uint8_t)(most_pref_word(c, "hud_sel_poll", w, sizeof w) == 0);
+  /* navi_color_table 0..3 (bmw-6wb): the value coded in the cluster coding (9C8), block 3000 byte 42, mask 0x06 (NaviColorTable,
+   * 2 bits), which the head unit cannot read but an installer app can read and write: 1 -> table 1, 2 -> table 2, 3 and 0 -> table 0 (the
+   * cluster firmware's mapping, docs/HUD_COLOURS.md). The cluster and its HUD read the same coding byte: it picks the colour table
+   * chs_area_info reports on both and the HUD's effect colour at night (most_tone). Without it: table 0, reported as guessed. */
+  c->pref_ctab = -1;
+  if (most_pref_word(c, "navi_color_table", w, sizeof w) == 0 && w[0] >= '0' && w[0] <= '3' && !w[1]) {
+    c->pref_ctab = (int8_t)(w[0] == '3' ? 0 : w[0] - '0');
+    most_log(c, 1, "most: bmw-6wb NaviColorTable %c: colour table %d (switch navi_color_table)", w[0], c->pref_ctab);
+  }
+  /* lane_cells 1 (bmw-6wb, mini-f5x-hud; off by default, untried with this service): a lane band under the picture (chs_area_info
+   * lane_rows) whose polygons go into the unit's lane cells (6WB 0x23 / 0x24, MINI 9 / 10) instead of the picture buffer */
+  c->lane_cells = (uint8_t)(most_pref_word(c, "lane_cells", w, sizeof w) == 0 && w[0] == '1' && !w[1]);
+  if (c->lane_cells) most_log(c, 1, "most: lanes in the unit's own lane cells where the family has them (switch lane_cells)");
+  /* mini_bar 1 (mini-f5x-hud, off by default): the distance bar 0x16 with PotentiometerSetRange 0..500 first. A MINI build drew it
+   * in a car that way; our own F54 measurement saw 0x227 on 0x16 (and 0x09, 0x0a, 0x02, 0x15) taken and nothing shown, without
+   * the range call (hence CHS_QUIRK_NO_BAR) */
+  c->mini_bar = (uint8_t)(most_pref_word(c, "mini_bar", w, sizeof w) == 0 && w[0] == '1' && !w[1]);
+  if (c->mini_bar) most_log(c, 1, "most: mini-f5x-hud distance bar 0x16 with its range 0..500 (switch mini_bar)");
   c->knav_off = (uint8_t)(most_pref_word(c, "kombi_nav", w, sizeof w) == 0 && w[0] == '0');
   if (c->knav_off) most_log(c, 0, "most: switch kombi_nav 0: the cluster's navigation view is not selected before pictures");
   c->pref_col = 0;
@@ -313,6 +360,12 @@ static void read_prefs(struct most_ctx *c)
   if (most_pref_num(c, "bmp_bits", v, 3) == 3 && v[0] >= 1 && v[0] <= 8 && v[1] >= 1 && v[1] <= 8 && v[2] >= 1 && v[2] <= 8) {
     c->pref_bits = (uint16_t)(v[0] << 8 | v[1] << 4 | v[2]);
     most_log(c, 1, "most: 32-bit bitmaps with %u %u %u bits a channel (switch bmp_bits)", (unsigned)v[0], (unsigned)v[1], (unsigned)v[2]);
+  }
+  /* bmp_smooth 0 / 1: the 0x81 picture's smoothing before its cut off / on, whatever the profile says (0.5.12) */
+  c->pref_smooth = 0;
+  if (most_pref_word(c, "bmp_smooth", w, sizeof w) == 0 && (w[0] == '0' || w[0] == '1') && !w[1]) {
+    c->pref_smooth = (uint8_t)(w[0] == '1' ? 2 : 1);
+    most_log(c, 1, "most: 32-bit bitmaps smoothed before the cut: %s (switch bmp_smooth)", w[0] == '1' ? "on" : "off");
   }
   /* on by default since 0.5.2 (F54 2026-12-11: ~110 ms a picture instead of ~200, drawn cleanly); bmp_b2b 0 waits for the clear's
    * answer as before */
@@ -394,7 +447,10 @@ static void read_prefs(struct most_ctx *c)
     c->pref_wait = (uint16_t)v[0];
     most_log(c, 1, "most: single calls %u ms apart at most, answered or not (switch call_wait)", (unsigned)c->pref_wait);
   }
-  /* hud_fill, hud_blink, hud_colour, hud_outline, hud_convex and hud_box of 1.5.2 are about looks: the apps' settings now */
+  /* hud_fill, hud_blink, hud_colour, hud_outline and hud_convex of 1.5.2 are about looks: the apps' settings now. hud_box and
+   * hud_box_2 are about the unit (where its picture shows whole): read here, as 1.5.x read them */
+  box_pref(c, "hud_box", 0);
+  box_pref(c, "hud_box_2", 1);
   c->comma = (uint8_t)(most_pref_word(c, "hud_comma", w, sizeof w) == 0);
   c->pts_pref = 0;
   if (most_pref_num(c, "hud_points", v, 1) == 1 && v[0] >= 3 && v[0] <= 98) {
@@ -414,6 +470,77 @@ static void read_prefs(struct most_ctx *c)
   }
 }
 
+/* hud_box (k 0: the terminal drawn on; 82/00, or 82/02 when it is the only one) and hud_box_2 (k 1: 82/02 next to 82/00, the 6WB's
+ * HUD copies), 1.5.x's switches with the same forms (hud.h chooseBox / readBox2):
+ *   hud_box   "mini" (35,15)-(85,65) in a 120 x 72 buffer, "6wa" (70,20)-(170,120) in 170 x 120, "<x> <y> <size>" (ghackt's form, a
+ *             square), "<x0> <y0> <x1> <y1>" (PR #13);
+ *   hud_box_2 "full" (the 82/00 terminal's box unchanged) or "<x0> <y0> <x1> <y1>" (each side more than 8).
+ * For a car whose cluster answers no size (F25 X3 issue #9: 0 x 0, hud_box mini verified there; MINI digital) and the profile's box
+ * does not fit. The box then stays whatever a measurement says. */
+static void box_pref(struct most_ctx *c, const char *key, unsigned k)
+{
+  char w[16];
+  uint32_t v[4];
+  int n;
+  struct chs_box *b = &c->ubox[k];
+  b->x = b->y = 0;
+  b->w = b->h = 0;
+  c->ubuf_w[k] = c->ubuf_h[k] = 0;
+  if (k) c->ubox2_full = 0;
+  if (most_pref_word(c, key, w, sizeof w) != 0 || !w[0]) return;
+  if (!k && (w[0] == 'm' || w[0] == '6')) {
+    int mini = w[0] == 'm';
+    b->x = mini ? 35 : 70;
+    b->y = mini ? 15 : 20;
+    b->w = b->h = mini ? 50 : 100;
+    c->ubuf_w[k] = mini ? 120 : 170;
+    c->ubuf_h[k] = mini ? 72 : 120;
+  } else if (k && w[0] == 'f') {
+    c->ubox2_full = 1;
+    most_log(c, 1, "most: 82/02 copies in the 82/00 terminal's box (switch hud_box_2 full)");
+    return;
+  } else if (w[0] >= '0' && w[0] <= '9') {
+    n = most_pref_num(c, key, v, 4);
+    if (!k && n == 3 && v[2] >= 10 && v[2] <= 400 && v[0] < 1000 && v[1] < 1000) {
+      b->x = (int16_t)v[0];
+      b->y = (int16_t)v[1];
+      b->w = b->h = (uint16_t)v[2];
+    } else if (n == 4 && v[2] > v[0] + (k ? 8u : 0u) && v[3] > v[1] + (k ? 8u : 0u) && v[2] < 1000 && v[3] < 1000) {
+      b->x = (int16_t)v[0];
+      b->y = (int16_t)v[1];
+      b->w = (uint16_t)(v[2] - v[0]);
+      b->h = (uint16_t)(v[3] - v[1]);
+    }
+  }
+  if (b->w)
+    most_log(c, 1, "most: arrow box (%d,%d) %ux%u (switch %s)", b->x, b->y, b->w, b->h, key);
+  else
+    most_log(c, 1, "most: switch %s '%s' not understood: ignored", key, w);
+}
+
+/* the user's box on the bound terminals (after most_bind_terms set the profile's) */
+static void box_user_apply(struct most_ctx *c)
+{
+  unsigned i;
+  for (i = 0; i < 2; i++) {
+    struct most_term *t = &c->term[i];
+    unsigned k = i == 1 && c->term[0].disp != 0xFF ? 1u : 0u;
+    t->box_user = 0;
+    t->ubuf_w = t->ubuf_h = 0;
+    if (t->disp == 0xFF) continue;
+    if (k && c->ubox2_full) {
+      t->box = c->term[0].box;
+      t->box_user = 1;
+    } else if (c->ubox[k].w) {
+      t->box = c->ubox[k];
+      t->ubuf_w = c->ubuf_w[k];
+      t->ubuf_h = c->ubuf_h[k];
+      t->box_user = 1;
+    }
+    if (t->box_user) t->box_src = CHS_SRC_PROFILE;
+  }
+}
+
 /* ---- the interface ---------------------------------------------------------------------------------------------------- */
 
 static int most_open(const struct chs_env *env, void **ctx)
@@ -427,6 +554,8 @@ static int most_open(const struct chs_env *env, void **ctx)
   home = getenv("CLUSTERHUD_HOME");
   chs_scopy(c->home, home && *home ? home : DEFAULT_HOME, sizeof c->home);
   c->night = -1;
+  c->hud_btn = -1;
+  c->pref_ctab = -1;
   for (i = 0; i < 2; i++) {
     c->term[i].q = g_queue[i];
     term_init(c, &c->term[i], (uint8_t)i);
@@ -580,6 +709,17 @@ static void most_caps(void *ctx, struct chs_caps *caps)
   }
 }
 
+/* The palette index a tone is drawn in: the profile's (chs_profile_tone), except the bmw-6wb HUD's effect at night (and while day /
+ * night is not known) on colour table 2, where 6 is white and 5 the dark orange (D43C00) next to the route's FC5C00: 5 there. On
+ * tables 0 and 1 it stays 6 (dark orange on table 0, white on table 1, which has no dark orange at night). */
+uint8_t most_tone(const struct most_ctx *c, const struct chs_profile_display *pd, uint8_t tone, int night)
+{
+  uint8_t v = chs_profile_tone(pd, tone, night);
+  if (c->set6wb && c->prof && pd == &c->prof->display[CHS_DISPLAY_HUD] && tone == CHS_TONE_EFFECT && night != 0 && c->pref_ctab == 2)
+    return 5;
+  return v;
+}
+
 static const struct chs_profile *most_profile(void *ctx) { return ((struct most_ctx *)ctx)->prof; }
 
 /* What a drawing may be here. GUIDANCE: the whole picture buffer (polygons, the frame's three texts, the bar where the unit shows it),
@@ -616,9 +756,23 @@ static int most_area_info(void *ctx, uint8_t d, uint8_t a, struct chs_area_info 
     src = bsrc == CHS_SRC_MEASURED ? bsrc : t->box_src ? t->box_src : c->source;
     out->arrow = t->box;
     out->bar = (uint8_t)(most_bar_handle(c, t) != 0);
+    out->lane_rows = most_lane_rows(c, t);
   }
+  /* bmw-6wb: the colour table of the coded NaviColorTable (switch navi_color_table) in place of the profile's table 0, and the tones
+   * as most_tone draws them; from the coding, so no longer a guess */
+  if (c->set6wb && c->pref_ctab >= 0 && out->colours && d < 2) {
+    for (i = 0; i < out->colours && i < 12; i++) {
+      out->palette_day[i] = chs_bmw_6wb_palette[d][c->pref_ctab][0][i];
+      out->palette_night[i] = chs_bmw_6wb_palette[d][c->pref_ctab][1][i];
+    }
+  }
+  if (out->colours)
+    for (i = 0; i < 3; i++) {
+      out->tone_day[i] = most_tone(c, pd, (uint8_t)i, 0);
+      out->tone_night[i] = most_tone(c, pd, (uint8_t)i, 1);
+    }
   /* a palette picked by coding the head unit cannot read is never more than a guess, whatever was measured */
-  if (out->colours && pd->palette_src == CHS_SRC_GUESSED) src = CHS_SRC_GUESSED;
+  if (out->colours && pd->palette_src == CHS_SRC_GUESSED && !(c->set6wb && c->pref_ctab >= 0)) src = CHS_SRC_GUESSED;
   out->source = src;
   out->text_roles = most_text_roles(c, t, a);
   for (r = out->text_roles, i = 0; r; r >>= 1) i += r & 1u;
@@ -644,6 +798,13 @@ uint16_t most_bmp_bits(const struct most_ctx *c, const struct chs_profile_bitmap
 {
   if (b->c05_format != 0x81) return 0;
   return c->pref_bits ? (c->pref_bits == 0x888 ? 0 : c->pref_bits) : b->rgb_bits;
+}
+
+/* whether a 0x81 picture is smoothed before its fixed cut: the switch bmp_smooth, else the profile's */
+uint8_t most_bmp_smooth(const struct most_ctx *c, const struct chs_profile_bitmap *b)
+{
+  if (b->c05_format != 0x81) return 0;
+  return c->pref_smooth ? (uint8_t)(c->pref_smooth == 2) : b->smooth;
 }
 
 static void fill_probe(struct most_ctx *c, struct most_term *t, const struct chs_profile_bitmap *b, struct chs_bitmap_info *out)

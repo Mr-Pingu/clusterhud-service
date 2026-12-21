@@ -8,6 +8,7 @@
 #include "chs_wire.h"
 #include "backend.h"
 #include "arbiter.h"
+#include "overlay.h"
 #include "util.h"
 #include "net.h"
 #include "core.h"
@@ -59,6 +60,9 @@ struct svc_area {
   uint32_t pic_stride;
   uint8_t  pic_flags, pic_slotno, pic_colours;
   uint32_t b_rev;
+  /* overlay claim (CHS_CLAIM_OVERLAY): what the session was last told (rule 10, core.c ovl_events) */
+  uint8_t  ovl_shown;   /* CHS_OVL_HIDDEN / SHOWN_OVER / SHOWN_ALONE */
+  struct chs_box ovl_canvas;
   /* video */
   uint8_t  video_on;
   uint32_t v_arrived;   /* service clock when the last video unit came in */
@@ -128,6 +132,8 @@ int  prefs_key_ok(const char *key);
 int  prefs_get(const char *key, char *value, unsigned n);   /* 0 set, <0 not set */
 int  prefs_set(const char *key, const char *value);         /* empty value removes; 0 or <0 */
 void prefs_load(struct arb_env *env, const struct svc_session *sess, struct prefs_flags *f);
+/* order_<display>_overlay, overlay_off_<app> (of the apps with a session), overlay_near_off; video_sink is left as it is */
+void prefs_load_overlay(struct ovl_env *o, const struct svc_session *sess);
 
 /* ---- state file -------------------------------------------------------- */
 
@@ -176,5 +182,7 @@ int  core_claim_check(const struct svc_session *s, uint8_t d, uint8_t a, uint8_t
 void core_now_session_changed(void);
 /* CHS_M_SEEN: each record to every back end that takes them (seen()), then their tick(). Never answered. */
 void core_seen(const struct chs_m_seen *m);
+/* OVERLAY_REQ: where this session's overlay claim of d/a stands. CHS_OK with *out, CHS_E_NO_CLAIM without an overlay claim there. */
+int  core_overlay_info(const struct svc_session *s, uint8_t d, uint8_t a, struct chs_overlay_info *out);
 
 #endif

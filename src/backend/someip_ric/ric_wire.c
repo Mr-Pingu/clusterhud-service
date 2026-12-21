@@ -75,17 +75,20 @@ unsigned ric_string(uint8_t *out, unsigned cap, const char *utf8, unsigned max_c
   return o;
 }
 
-unsigned ric_pl_create(uint8_t *out, unsigned cap)
+unsigned ric_pl_create(uint8_t *out, unsigned cap, int own)
 {
   unsigned o = 0, k;
-  /* three strings and three 32-bit numbers, no length word around them. The strings are the head unit's own
-   * (NavNBTEvoController: "BMW.IC.Guidance", "ICGuidanceControl"); the call as a whole is checked by the cluster's
-   * answer (handle 0xC8 + its model list, tests/ric/capture_g30high_session.txt) */
+  /* three strings and three 32-bit numbers, no length word around them.
+   * own 0: the head unit's own controller (NavNBTEvoController: "BMW.IC.Guidance", "ICGuidanceControl", "", 3, 3, 1); the call
+   *   as a whole is checked by the cluster's answer (handle 0xC8 + its model list, tests/ric/capture_g30high_session.txt).
+   * own 1: a controller of our own, as NBT-AAD's video producer creates it on a car-verified G30 with picture-in-picture
+   *   ("BMW.IC.Guidance", "ICGuidanceController", "BMW AG", 3, 2, 16): the cluster gives it an instance next to the
+   *   navigation's, so the two do not share a handle. */
   k = ric_string(out + o, cap - o, "BMW.IC.Guidance", 64); if (!k) return 0; o += k;
-  k = ric_string(out + o, cap - o, "ICGuidanceControl", 64); if (!k) return 0; o += k;
-  k = ric_string(out + o, cap - o, "", 64); if (!k) return 0; o += k;
+  k = ric_string(out + o, cap - o, own ? "ICGuidanceController" : "ICGuidanceControl", 64); if (!k) return 0; o += k;
+  k = ric_string(out + o, cap - o, own ? "BMW AG" : "", 64); if (!k) return 0; o += k;
   if (cap - o < 12) return 0;
-  ric_be32(out + o, 3); ric_be32(out + o + 4, 3); ric_be32(out + o + 8, 1);
+  ric_be32(out + o, 3); ric_be32(out + o + 4, own ? 2 : 3); ric_be32(out + o + 8, own ? 16 : 1);
   return o + 12;
 }
 

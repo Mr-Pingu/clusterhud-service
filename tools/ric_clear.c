@@ -61,7 +61,7 @@ int main(void)
   if (ric_client_connect(&c, ip, port, 3000)) { say("ric_clear: cluster not reached\n"); return 1; }
   /* the session again (the handle from the answer wins over the marker's) */
   for (k = 0; k < 3; k++) {
-    n = ric_pl_create(c.frame + RIC_HDR, sizeof c.frame - RIC_HDR);
+    n = ric_pl_create(c.frame + RIC_HDR, sizeof c.frame - RIC_HDR, 0);
     rc = ric_client_call(&c, RIC_M_CREATE, n, &a, 2000);
     if (rc == 0 && a.len >= 4) { handle = ric_rd32(a.payload); break; }
   }

@@ -14,6 +14,16 @@
  *     under our picture the display is BMW's for 5 s, then released once (the core draws again), then 10 s, then 20 s; after the
  *     third release it is left as it is. The bit coming back ends it.
  *
+ * bmw-6wb (PirouetteFlip's findings, seen in one F33 LCI with a 6WB cluster and a windscreen HUD):
+ *  - A speed camera warning on the HUD (82/02) is texts 0x1a / 0x1c / 0x1b, the bar 0x35 (PotentiometerSetValue ending 00; ours
+ *    end 02) counting down, C07 00 26 00 17 02 twice, the texts again. It lasts minutes, longer than the 15 s that marks a stray
+ *    sender, and a 204 of ours on the HUD's cells during it took the camera picture away. A cover that saw that bar lasts until the
+ *    bar reached 0 and its texts have been quiet 3 s, or the car has driven more than 100 m since the bar's last value (300 m when
+ *    that value was 1000 m or more), at most 300 s. The distance comes from the BMW navigation's GPS (52/00 C17, factory_on_gps)
+ *    while one came within 3 s; without it, 60 s without a new bar value ends it. A cover without the bar keeps the rule of 2.
+ *  - C01 on 82/00, first byte bit 0x40, is the HUD's own button: off, the HUD empties every cell and is held here (nothing is sent
+ *    to it); on again, it is released 1.5 s later, so the core draws everything on it again (the HUD came back empty before).
+ *
  * Nothing is drawn again here when factory output ends: the core calls forget() and show_*() itself.
  */
 #include "most_int.h"
@@ -46,6 +56,77 @@ void factory_on_foreign(struct most_ctx *c, struct most_term *t, const struct mo
     t->nav_ms = now | 1u;
   else
     t->cover_ms = now | 1u; /* not the navigation's burst: maybe a warning over our picture */
+  if (term_is_6wb_hud(c, t) && !waiting && !starts && rx->n >= 2) {
+    uint16_t h = (uint16_t)(rx->d[0] << 8 | rx->d[1]);
+    if (rx->fkt == F_BARVALUE && h == 0x35 && rx->n >= 7 && rx->d[6] == 0) { /* the warning's bar: the value in metres, ending 00 */
+      uint32_t v = (uint32_t)rx->d[2] << 24 | (uint32_t)rx->d[3] << 16 | (uint32_t)rx->d[4] << 8 | rx->d[5];
+      if (!t->wb_bar) {
+        t->wb_bar = 1;
+        t->wb_from = now | 1u;
+        most_log(c, 1, "most: 82/02 a speed camera warning (its bar at %u m): ours waits until it ends", (unsigned)v);
+      }
+      t->wb_val = v;
+      t->wb_val_ms = now | 1u;
+      t->wb_odo = c->odo_cm;
+    } else if (rx->fkt == F_SETTEXT && (h == t->map.street || h == t->map.dist || h == t->map.unit)) {
+      t->wb_text_ms = now | 1u;
+    }
+  }
+}
+
+/* 52/00 C17: [0-3] longitude, [4-7] latitude, [8] 04 a fix (02 none: the last position kept), [12-13] speed in cm/s. Between two
+ * with a fix at most 3 s apart, the mean of their speeds times the time between them is added to the odometer. */
+void factory_on_gps(struct most_ctx *c, const uint8_t *d, uint32_t n)
+{
+  uint32_t now = most_now(c);
+  uint16_t spd;
+  uint8_t fix;
+  if (n < 14) return;
+  fix = (uint8_t)(d[8] == 4);
+  spd = (uint16_t)(d[12] << 8 | d[13]);
+  if (fix && c->gps_fix && c->gps_ms) {
+    uint32_t dt = (uint32_t)chs_since(now, c->gps_ms);
+    if (dt <= 3000) c->odo_cm += ((uint32_t)c->gps_spd + spd) * dt / 2000u;
+  }
+  if (!c->gps_ms) most_log(c, 1, "most: the BMW navigation's GPS (52/00 C17) is seen: a warning on the HUD ends by the distance driven");
+  c->gps_ms = now | 1u;
+  c->gps_fix = fix;
+  c->gps_spd = spd;
+}
+
+/* bmw-6wb: C01 status on 82/00, its first byte */
+void factory_on_hud_button(struct most_ctx *c, uint8_t b0)
+{
+  int on = (b0 & 0x40) != 0;
+  if (on == c->hud_btn) return;
+  most_log(c, 1, "most: the 6WB HUD %s (82/00 C01 %02x)", on ? "is on" : "is off by its button", b0);
+  if (!on && c->hud_btn == 1) c->hud_btn_off = 1; /* held only after it was seen on: off from the first status may mean another thing */
+  if (on && c->hud_btn == 0 && c->hud_btn_off) c->hud_back_ms = most_now(c) | 1u;
+  if (on) c->hud_btn_off = 0;
+  c->hud_btn = (int8_t)on;
+}
+
+/* bmw-6wb HUD: a speed camera warning that showed its bar, over? 1 while it holds */
+static int bar_cover(struct most_ctx *c, struct most_term *t, uint32_t now)
+{
+  int gps = c->gps_ms && c->gps_fix && chs_since(now, c->gps_ms) < 3000;
+  const char *why = 0;
+  if (!t->wb_bar) return 0;
+  if (t->wb_val == 0 && chs_since(now, t->wb_val_ms) >= 3000 && (!t->wb_text_ms || chs_since(now, t->wb_text_ms) >= 3000))
+    why = "its bar reached 0 and its texts are quiet";
+  else if (gps && c->odo_cm - t->wb_odo > (t->wb_val >= 1000 ? 30000u : 10000u))
+    why = t->wb_val >= 1000 ? "300 m driven since its bar's last value" : "100 m driven since its bar's last value";
+  else if (!gps && chs_since(now, t->wb_val_ms) >= 60000)
+    why = "60 s without a new bar value (no GPS)";
+  else if (chs_since(now, t->wb_from) >= 300000)
+    why = "300 s";
+  if (!why) return 1;
+  most_log(c, 1, "most: 82/02 the speed camera warning is over: %s", why);
+  t->wb_bar = 0;
+  t->wb_text_ms = 0;
+  t->cover_ms = 0;
+  t->cover_from = 0;
+  return 0;
 }
 
 void factory_on_hudsel(struct most_ctx *c, struct most_term *t, uint16_t v)
@@ -82,8 +163,10 @@ static int compute(struct most_ctx *c, struct most_term *t)
   int f = 0;
   /* 1. the navigation's yield */
   if (t->nav_ms && chs_since(now, t->nav_ms) < 5000) f = 1;
-  /* 2. cover */
-  {
+  /* 2. cover; on the 6WB's HUD a warning with its bar by its own rule */
+  if (term_is_6wb_hud(c, t) && t->wb_bar) {
+    if (bar_cover(c, t, now)) f = 1;
+  } else {
     uint32_t cm = t->cover_ms;
     int recent = cm && chs_since(now, cm) < 4000;
     if (recent && !t->cover_off && (t->shown || t->cover_from)) {
@@ -98,6 +181,18 @@ static int compute(struct most_ctx *c, struct most_term *t)
     } else if (t->cover_from && !recent) {
       t->cover_from = 0;
       most_log(c, 1, "most: 82/%02x: the other client is done", t->inst);
+    }
+  }
+  /* 4. bmw-6wb: the HUD switched off by its button (held), and 1.5 s after it came back (then released: everything drawn again) */
+  if (term_is_6wb_hud(c, t)) {
+    if (c->hud_btn == 0 && c->hud_btn_off) f = 1;
+    if (c->hud_back_ms) {
+      if (chs_since(now, c->hud_back_ms) < 1500)
+        f = 1;
+      else {
+        c->hud_back_ms = 0;
+        most_log(c, 1, "most: the 6WB HUD came back: everything on it drawn again");
+      }
     }
   }
   /* 3. HUDSelection bit 4000 off under our picture */
@@ -135,7 +230,7 @@ static void sel_poll(struct most_ctx *c, struct most_term *t)
   if (t->sel_poll_ms && chs_since(now, t->sel_poll_ms) < 2000) return;
   t->sel_poll_ms = now | 1u;
   {
-    uint8_t tx = 0;
+    uint8_t tx = term_pic_tx(c, t, 0); /* type 0, or the pictures' type while one is up */
     most_send(c, t->host, MOST_FB_HUD, t->inst, F_HUDSEL, 0x1 /* Get */, 0, 0, &tx);
   }
 }

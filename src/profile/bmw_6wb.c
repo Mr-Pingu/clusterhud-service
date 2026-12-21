@@ -4,6 +4,42 @@
  */
 #include "profile_internal.h"
 
+/* The three colour tables of each display (docs/HUD_COLOURS.md, BMW 6WB; [display][table][0 day, 1 night][index]). Which one a car
+ * draws with is the cluster coding (9C8), block 3000 byte 42, mask 0x06 (NaviColorTable, 2 bits), which the head unit cannot read; the
+ * cluster and its HUD read the same byte. The switch
+ * navi_color_table (the coded value) picks the one chs_area_info reports (most.c); the profile's own palettes below are table 0. tools/check_profiles.py
+ * checks every line against tools/hud_colours.py. */
+const uint32_t chs_bmw_6wb_palette[2][3][2][12] = {
+  {
+    {
+      { CHS_COLOUR_TRANSPARENT, CHS_COLOUR_TRANSPARENT, 0xFC4400, 0x481400, 0xFCFCFC, 0xFC4400, 0xFC4400, 0xFCFCFC, 0x481400, 0x000000, CHS_COLOUR_TRANSPARENT, 0xFC4400 }, /* CLUSTER table 0 day */
+      { CHS_COLOUR_TRANSPARENT, CHS_COLOUR_TRANSPARENT, 0xC43800, 0x481400, 0xFC4400, 0xFC4400, 0xC43800, 0xFC4400, 0x481400, 0x000000, CHS_COLOUR_TRANSPARENT, 0xC43800 }, /* CLUSTER table 0 night */
+    },
+    {
+      { CHS_COLOUR_TRANSPARENT, CHS_COLOUR_TRANSPARENT, 0xBCBCBC, 0x2C2C2C, 0xFCFCFC, 0xBCBCBC, 0x2C2C2C, 0xFCFCFC, 0x2C2C2C, 0x000000, CHS_COLOUR_TRANSPARENT, 0xFC4400 }, /* CLUSTER table 1 day */
+      { CHS_COLOUR_TRANSPARENT, CHS_COLOUR_TRANSPARENT, 0xC43800, 0x481400, 0xFC4400, 0xC43800, 0x481400, 0xFC4400, 0x481400, 0x000000, CHS_COLOUR_TRANSPARENT, 0xC43800 }, /* CLUSTER table 1 night */
+    },
+    {
+      { CHS_COLOUR_TRANSPARENT, CHS_COLOUR_TRANSPARENT, 0xBCBCBC, 0x2C2C2C, 0xFCFCFC, 0xC43800, 0xFCFCFC, 0x000000, 0xFC4400, 0x000000, CHS_COLOUR_TRANSPARENT, 0xFC4400 }, /* CLUSTER table 2 day */
+      { CHS_COLOUR_TRANSPARENT, CHS_COLOUR_TRANSPARENT, 0xFC4400, 0x481400, 0xFC4400, 0xC43800, 0xFCFCFC, 0x000000, 0xFC4400, 0x000000, CHS_COLOUR_TRANSPARENT, 0xC43800 }, /* CLUSTER table 2 night */
+    },
+  },
+  {
+    {
+      { CHS_COLOUR_TRANSPARENT, CHS_COLOUR_TRANSPARENT, 0xFC5C00, 0x481400, 0xFCFCFC, 0xFC5C00, 0xFC5C00, 0xFCFCFC, 0x481400, 0x000000, CHS_COLOUR_TRANSPARENT, 0xFC5C00 }, /* HUD table 0 day */
+      { CHS_COLOUR_TRANSPARENT, CHS_COLOUR_TRANSPARENT, 0xC43800, 0x481400, 0xFC5C00, 0xFC4400, 0xC43800, 0xFC5C00, 0x481400, 0x000000, CHS_COLOUR_TRANSPARENT, 0xFC5C00 }, /* HUD table 0 night */
+    },
+    {
+      { CHS_COLOUR_TRANSPARENT, CHS_COLOUR_TRANSPARENT, 0xFC5C00, 0x481400, 0xFCFCFC, 0xFC5C00, 0xFC5C00, 0xFCFCFC, 0x481400, 0x000000, CHS_COLOUR_TRANSPARENT, 0xFC5C00 }, /* HUD table 1 day */
+      { CHS_COLOUR_TRANSPARENT, CHS_COLOUR_TRANSPARENT, 0xFC5C00, 0x481400, 0xFC5C00, 0xFC5C00, 0xFCFCFC, 0xFCFCFC, 0x481400, 0x000000, CHS_COLOUR_TRANSPARENT, 0xFC5C00 }, /* HUD table 1 night */
+    },
+    {
+      { CHS_COLOUR_TRANSPARENT, CHS_COLOUR_TRANSPARENT, 0x9CA4AC, 0x505860, 0xFCFCFC, 0xD43C00, 0xFCFCFC, 0x000000, 0xFC5C00, 0x000000, CHS_COLOUR_TRANSPARENT, 0xFC5C00 }, /* HUD table 2 day */
+      { CHS_COLOUR_TRANSPARENT, CHS_COLOUR_TRANSPARENT, 0xFC5C00, 0x781C00, 0xFC5C00, 0xD43C00, 0xFCFCFC, 0x000000, 0xFC5C00, 0x000000, CHS_COLOUR_TRANSPARENT, 0xFC5C00 }, /* HUD table 2 night */
+    },
+  },
+};
+
 const struct chs_profile chs_profile_bmw_6wb = {
   .family = "bmw-6wb",
   .quirks = CHS_QUIRK_BATCH_NO_C05 | CHS_QUIRK_KIND2_GREY | CHS_QUIRK_BMP_SWAP,
@@ -26,8 +62,10 @@ const struct chs_profile chs_profile_bmw_6wb = {
       .tone_day = { 4, 3, 11 },
       .tone_night = { 4, 3, 11 },
       /* Colour table (cluster): docs/HUD_COLOURS.md BMW 6WB 82/00, table 0. Which of the three tables a car draws with is the
-       * cluster's navigation coding (block 3000 byte 0x20 NaviColorTable), which the head unit cannot read: table 0 is the one
-       * coding 0 / 3 and blank coding give, reported as guessed. Index 0, 1 and 10 draw nothing (written 0). */
+       * cluster coding (9C8), block 3000 byte 42, mask 0x06 (NaviColorTable, 2 bits): 1 -> table 1, 2 -> table 2, 3 -> table 0, 0
+       * and blank coding -> table 0. The head unit cannot read it, so table 0 is reported, as guessed, unless the switch navi_color_table
+       * carries the coded value (most.c). One F33 LCI showed table 2's colours (a full chart of indexes 0..31 on both screens).
+       * Index 0, 1 and 10 draw nothing. */
       .colours = 12,
       .palette_src = CHS_SRC_GUESSED,
       .palette_day = { CHS_COLOUR_TRANSPARENT, CHS_COLOUR_TRANSPARENT, 0xFC4400, 0x481400, 0xFCFCFC, 0xFC4400, 0xFC4400, 0xFCFCFC, 0x481400, 0x000000, CHS_COLOUR_TRANSPARENT, 0xFC4400 },
@@ -40,7 +78,7 @@ const struct chs_profile chs_profile_bmw_6wb = {
         .buf_a = 0x1f, .buf_b = 0x20,
         .bar = { 0x35 },
         .frame3 = 0x26, .frame3_text = { 0x2a, 0x2b }, /* Frame 3: frame 0x26, texts 0x2a and 0x2b */
-        .junction = { 0x2C, 0x2D },
+        .junction = { 0x18, 0x19 }, /* Bitmap slot (cluster): Road_Icon_11_1 / 2, the display's only bitmap place */
       },
       .area = {
         [CHS_AREA_GUIDANCE] = {
@@ -53,19 +91,41 @@ const struct chs_profile chs_profile_bmw_6wb = {
           .box = CHS_PROFILE_BOX(66, 18, 166, 143), /* GUIDANCE box: picture placed at (66,18)-(166,143) */
           .buf_w = 221, .buf_h = 158, /* GUIDANCE box: plane 221x158 */
           .bar = 1,                   /* Distance bar 0x227 on bar 0x35 */
+          /* Lane cells (switch lane_cells): 0x23 / 0x24 in frame 0x17, 283x40 in their own coordinates under the plane; the band
+           * y 158..197 of the area is cell y 0..39, x + 31 (seen in one F33 LCI) */
+          .lane_rows = 40, .lane_cell = { 0x23, 0x24 }, .lane_dx = 31, .lane_dy = -158,
         },
         [CHS_AREA_SIDE] = {
           .kinds = CHS_KIND_DRAWING,
           .text_roles = CHS_PROFILE_ROLES_FRAME3, /* Frame 3 texts */
         },
-        /* Micro map 412x329, polygons only, up to 3000. FAMILIES gives no bitmap
-         * for the cluster, and there is no polygon kind, so kinds stays 0. */
+        /* Bitmaps (cluster): the road icon strip Road_Icon_11_1 / 2 (0x18 / 0x19), 305 x 44 at the top of the navigation area, the
+         * display's only bitmap place; a cluster without a HUD shows the apps' pictures there. The micro map 412x329 (polygons only, up
+         * to 3000) has no polygon kind, so only the bitmap kind is offered. */
         [CHS_AREA_MAP] = {
+          .kinds = CHS_KIND_BITMAP,
           .poly_flags = CHS_POLY_FILLED | CHS_POLY_CONCAVE, /* Polygons: filled, concave allowed */
           .poly_points_batch = 40,
           .poly_points_ctrl = 96, /* Common: 96 on the control channel, as 1.5.2 sends */
           .poly_count = 3000,
           .box = { 0, 0, 412, 329 }, /* Micro map 412x329; origin not given, so 0,0 */
+          .bmp = {
+            .supported = 1,
+            .native_format = CHS_PIX_ABGR8888, /* Bitmap format: C05 format 0x81, 32-bit RLE, ABGR */
+            .most_tx = 2,                      /* Bitmaps go as MOST High, type 2 */
+            .c05_format = 0x81,
+            .rgb_bits = 0x444,                 /* 4096 colours, as on the HUD */
+            .nominal = { 0, 0, 305, 44 },      /* Bitmap box (cluster): 305 x 44 at 0,0, its ImageGetSize. The slot cuts a picture at its
+                                                * right and bottom edge; a picture at a negative y is cut wrongly (HMIEmu, units 004.000.002:
+                                                * y -20 showed 4 rows, y -60 nothing), so the box is the slot and nothing outside it */
+            .nominal_fixed = 1,
+            .covers_street = 1,                /* the street (0x1a) is drawn over the strip, right-aligned beside a shown picture */
+            .show_answered = 1,                /* shown after the last segment's answer: shown earlier, the picture stayed hidden */
+            .max_segment_bytes = 2002,
+            .max_segment_high_bytes = 57344,   /* Segment on MOST High: 56 KB, one block */
+            .max_segment_ctrl_bytes = 200,
+            .max_picture_bytes = 135540,       /* Slot buffer (the HUD's figure; a 305 x 44 picture is at most 53,680 bytes) */
+          },
         },
       },
     },
@@ -81,7 +141,8 @@ const struct chs_profile chs_profile_bmw_6wb = {
       /* Colours: effect colour 11 by day, 6 on the HUD at night (11 is the route's own orange there) */
       .tone_day = { 4, 3, 11 },
       .tone_night = { 4, 3, 6 },
-      /* Colour table (HUD): docs/HUD_COLOURS.md BMW 6WB 82/02, table 0 of the HUD's own table, same coding byte: guessed */
+      /* Colour table (HUD): docs/HUD_COLOURS.md BMW 6WB 82/02, table 0 of the HUD's own table, same coding byte (navi_color_table);
+       * guessed. The effect at night follows the table (most.c most_tone): 6 on table 0 and 1, 5 (dark orange D43C00) on table 2. */
       .colours = 12,
       .palette_src = CHS_SRC_GUESSED,
       .palette_day = { CHS_COLOUR_TRANSPARENT, CHS_COLOUR_TRANSPARENT, 0xFC5C00, 0x481400, 0xFCFCFC, 0xFC5C00, 0xFC5C00, 0xFCFCFC, 0x481400, 0x000000, CHS_COLOUR_TRANSPARENT, 0xFC5C00 },
@@ -106,6 +167,9 @@ const struct chs_profile chs_profile_bmw_6wb = {
           .box = { 88, 12, 56, 70 }, /* GUIDANCE box (HUD, instance 0x02): (88,12) 56x70 used as a guess */
           .src = CHS_SRC_GUESSED,    /* ... "?" in FAMILIES.md */
           .bar = 1,                  /* Distance bar 0x227 on bar 0x35 (the HUD uses the cluster's names) */
+          /* Lane cells (switch lane_cells): 0x23 / 0x24, 184x17, drawn at y 73..89 in coordinates that continue below the 120x72
+           * picture cell (its own y 0..16 is taken and shows nothing), x + 32: the band y 72..89 of the area (seen in one F33 LCI) */
+          .lane_rows = 18, .lane_cell = { 0x23, 0x24 }, .lane_dx = 32,
         },
         [CHS_AREA_SIDE] = {
           .kinds = CHS_KIND_DRAWING | CHS_KIND_BITMAP,
@@ -130,6 +194,7 @@ const struct chs_profile chs_profile_bmw_6wb = {
             .y_min = -27,
             .extended = { -66, -27, 250, 116 },
             .max_segment_bytes = 2002,         /* Segment bytes: 2002 on MOST High (measured with type 1) */
+            .smooth = 0,                       /* Bitmap smoothing: off by default (0.5.21); pref bmp_smooth 1 evens flat areas out before the cut (82 % of the bytes) */
             .max_segment_high_bytes = 57344,   /* Segment on MOST High: 56 KB, one block (HMIEmu drew 57.6 KB in one call, 2026-12-11; car unmeasured) */
             .max_segment_ctrl_bytes = 200,     /* Segment bytes: 200 on the control channel */
             .max_picture_bytes = 135540,       /* Slot buffer 135,540 bytes */
@@ -149,6 +214,7 @@ const struct chs_profile chs_profile_bmw_6wb = {
             .x_min = -66,                      /* as SIDE: the box of the HUD's picture cells 0x13 / 0x14 (250 x 116), 0x2C at its bottom right */
             .y_min = -27,
             .extended = { -66, -27, 250, 116 },
+            .smooth = 0,                       /* Bitmap smoothing: off by default (0.5.21); pref bmp_smooth 1 evens flat areas out before the cut (82 % of the bytes) */
             .max_segment_bytes = 2002,
             .max_segment_high_bytes = 57344,   /* Segment on MOST High: 56 KB, one block (HMIEmu drew 57.6 KB in one call, 2026-12-11; car unmeasured) */
             .max_segment_ctrl_bytes = 200,

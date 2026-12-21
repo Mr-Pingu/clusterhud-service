@@ -39,6 +39,9 @@ extern const struct chs_backend chs_backend_pip;
 
 /* ---- addresses and ids (docs/PIP_MODELS.md) ---- */
 #define PIP_CLUSTER_IP     0xA030C760u /* 160.48.199.96 */
+#define PIP_PRODUCER_IP    0xA030C778u /* 160.48.199.120: the producer address NBT-AAD and Klepic95's G-series build talk from (alias
+                                               on vlan73); the pref source_addr names another (CarPlay Advanced: .121 when NBT-AAD is
+                                               installed, which adds .120 itself while it plays) */
 #define PIP_SINK_PORT      30503u      /* B009 TCP */
 #define PIP_SD_PORT        30490u      /* SOME/IP-SD (the specification's port; not seen on a car) */
 #define PIP_SVC_SINK       0xB009u     /* DisplaySink */
