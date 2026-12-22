@@ -28,6 +28,24 @@ TopFrame1 also has optional CCP handle 23. Picture, route overlay and lane pairs
 
 The far inset depicts the maneuver whose distance is displayed. The intermediate approach can appear with or without lanes. Bar visibility is independently controlled; the bar column lists typical observed states. The bar replaces the vehicle speed-unit label while the numerical vehicle speed and maneuver distance/unit remain visible. The native distance thresholds are unresolved.
 
+### Guidance drawing box (local MOST coordinates)
+
+The L7 artwork uses a 72x72 design canvas. All 28 native roundabout overlay snapshots match the eight primitives of their selected L7 XVP group exactly after translation to centre (60,36). This establishes the nominal F48 guidance artwork box **(24,0)-(96,72)** in local MOST coordinates. The candidate 126x77 picture cell from the decoded KOMBI scene is a separate size; the capture has no ImageGetSize reply. Clipping and complex junction geometry can extend beyond the nominal artwork box.
+
+| Element | Local coordinates | Evidence |
+|---|---|---|
+| L7 maneuver artwork box | (24,0)-(96,72), 72x72 | 28 exact native roundabout overlay matches and L7 recipe canvas |
+| Far hollow arrow | Outer bounds approximately x43..75, y24..68; centreline near x59 | Native captured polygons |
+| Far maneuver inset | Left-turn example x68..86, y1..19; roundabout centre (84,11) | Native capture on 14/15 |
+| Intermediate approach inset | Same left-turn example x44..62, y1..19; roundabout centre (60,11) | Exact -24 X translation on 5/6 |
+| Lane strip | Captured two-lane strip x46..136, y74..89 in terminal coordinates, centred near x91 | Five lane snapshots on 9/10 |
+
+The generic 6WA guidance box (70,20)-(170,120) applies to a larger buffer. For an F48 L7 test use the nominal local box above. Exact live cell dimensions and clipping limits remain to be verified.
+
+### Text encoding
+
+The F48 KOMBI TextSet handler (`0x4233939A`, MOST 0x210) reads the encoding byte after the two-byte handle. Encoding 0x00 reads big-endian 16-bit code units ending in 0x0000. Encoding 0x01 calls `0x4234321C`, which converts each byte directly to the same Unicode code point (Latin-1 mapping), ending at a zero byte. This path does not remap the eight ISO-8859-15 substitutions. Other encoding values follow the 16-bit branch, so UTF-8 is unsupported by this decoder. Prefer UTF-16BE (0x00) for multilingual street names. The capture's three-byte TextSet acknowledgements omit the original encoding and text; TF3 text rendering remains unverified.
+
 ### Placement and object dimensions
 
 The coded L7 HUD resolution is 184x89; the firmware advertises terminal dimensions of 184x94. The following scene coordinates belong to the decoded KOMBI layout. They are in the firmware scene coordinate space, which differs from the local drawing coordinates sent over MOST. The captures contain no size replies, so the candidate scene-object bindings still need runtime verification.

@@ -144,6 +144,8 @@ resolver at `0x4233A06A`. All handle numbers below are decimal unless prefixed w
 | TopFrame2 (far guidance) | Frame 11, Distance2/Unit2 12/13, GuidingIcon2 14/15; no independent bar | car, fw |
 | TopFrame3 (bitmap junction view) | Frame 16, Distance3/Unit3 17/18, JunctionView 19/20, bar 21; no lane pair | car, fw |
 | Text | 0x210 acknowledged on the distance/unit handles including 17/18; original strings and TF3 text placement unverified | car |
+| Text coding | 0x00 UTF-16BE (16-bit big-endian code units); 0x01 single-byte characters widened directly to U+0000..U+00FF (Latin-1 mapping). No UTF-8 decoding branch. Receiver 0x4233939A and 0x4234321C; native sender encoding unobservable in the acknowledgements. Prefer 0x00 for multilingual text | fw |
+| GUIDANCE box (F48 L7 HUD) | (24,0)-(96,72), 72x72 artwork canvas centred at (60,36), established by 28 native roundabout overlay matches to L7 XVP artwork. Main/overlay cell 126x77 is a firmware scene candidate; ImageGetSize not measured. See [LAYOUTS.md](LAYOUTS.md) for local drawing evidence | car, fw |
 | Polygons | Kinds 2 and 3 observed, including single-point kind-2 primitives. Largest observed point counts: 13 (kind 2), 11 (kind 3); protocol maximum unverified | car |
 | Buffer lifecycle | Stage drawing in hidden picture, swap via 0x20E, clear old picture via 0x220. Main, overlay and lane pairs can update independently | car, fw |
 | Frame lifecycle | Far view on frame 11, approach on frame 1, polygonal junctions and roundabouts on frame 1 with overlay 7/8; bitmap exit view on frame 16. Recorded 1 -> 16 -> 1 transition, with bitmap 20 -> 19 swap before frame 16 is shown | car, fw |
