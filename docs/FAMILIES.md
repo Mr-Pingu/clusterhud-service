@@ -125,6 +125,8 @@ Reference documents for the detail behind these tables:
 
 ### F48 Continental 6WA with L7 HUD
 
+See [Navigation layouts](LAYOUTS.md#bmw-f48-continental-6wa-l7-hud) for the top-frame, navigation presentation and object-placement tables.
+
 Based on F48 KOMBI SWFL `0000110C_002_109_197` and native navigation captures from 21 December 2026. Fifteen populated
 60-second capture windows contain 7,296 MOST acknowledgements, including 3,174 polygon calls, 333 visibility swaps,
 1,335 bar updates, five lane-buffer swaps and one C05 acknowledgement. The capture records replies only; size replies,
