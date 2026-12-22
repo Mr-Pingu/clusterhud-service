@@ -136,7 +136,7 @@ resolver at `0x4233A06A`. All handle numbers below are decimal unless prefixed w
 | Item | Value | From |
 |---|---|---|
 | Transport | MOST HUDTerminal `82/00`, source address `0x0101`. All observed replies use instance 0. No traffic on `82/02` in these captures; registry availability unverified | car, fw |
-| Terminal host | Continental KOMBI, SWFL `0000110C_002_109_197`; dispatcher `0x4233A78C` | fw |
+| Terminal host | `KOMBI-CT_M_01-KOMBI` (Kombiinstrument Mid (Conti)), SWFL `0000110C_002_109_197` (Application GSS HUD); dispatcher `0x4233A78C`. Identification from BMW F056 KIS database, exact SWFL version | fw, BMW KIS |
 | Transmission type | All recorded acknowledgements type 4; original bitmap transport type unverified | car |
 | Displays | L7 HUD coded 184x89; cluster navigation resolution coded 226x160. Physical panel resolution and separate cluster MOST routing unverified | coding |
 | Advertised terminal dimensions | 184x94; distinct from the coded HUD resolution and individual object dimensions | fw |
@@ -165,7 +165,7 @@ verification before use as guaranteed service profile dimensions.
 | JunctionView 19/20 | (250,22), 126x77 | fw, candidate |
 | Bars 21/22 | (158,62), 14x54 | fw, candidate |
 
-The F48 findings are specific to the observed vehicle and firmware. The generic 6WA profile currently assumes instance 0x02
+The F48 belongs to the Continental `KOMBI-CT_M_01` family. The F48 findings are specific to the observed vehicle and firmware. The generic 6WA profile currently assumes instance 0x02
 for HUD output; the F48 uses 0x00. An F48-specific profile or verified variant selection is needed before applying these
 findings to runtime routing. Other BMW 6WA models and L6 HUDs require their own validation.
 
