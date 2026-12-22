@@ -112,8 +112,9 @@ night mode comes from the function processor (RTE message to `HMI_Design_C_Night
 
 ## BMW F48 Continental 6WA (KOMBI-CT_M_01, HUD 82/00)
 
-Read statically in SWFL `0000110C_002_109_197` from an F48 with the 184 x 89 L7 HUD. BMW F056 KIS identifies this exact software as `KOMBI-CT_M_01-KOMBI` (Kombiinstrument Mid (Conti)), Application GSS HUD. Native MOST guidance captures on that car
-confirm the 82/00 terminal and use of indices 2?6 and 10 in navigation polygons. No colour chart has been run in HMIEmu or on the car.
+Read statically in SWFL `0000110C_002_109_197` from an F48 with the 184 x 89 L7 HUD. BMW F056 KIS identifies this exact software as
+`KOMBI-CT_M_01-KOMBI` (Kombiinstrument Mid (Conti)), Application GSS HUD. Native MOST guidance captures on that car
+confirm the 82/00 terminal and use of indices 2 through 6 and 10 in navigation polygons. No colour chart has been run in HMIEmu or on the car.
 
 **Table.** Function `0x42339072` reads a 12 x 6 byte table at `0x42376538`, selecting `t[index * 6 + mode]` as the active
 colour ID and keeping both members of the selected pair. Indices 12 and above fall back to 10. The fill and stroke setters

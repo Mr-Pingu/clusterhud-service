@@ -114,7 +114,7 @@ Reference documents for the detail behind these tables:
 
 | Item | Value | From |
 |---|---|---|
-| Transport | MOST; HUD terminal host not identified in previously examined F2x/F3x units; F48 Continental `KOMBI-CT_M_01` implements the HUD terminal (see below) | emu |
+| Transport | MOST; HUD terminal host not identified in previously examined F2x/F3x units; F48 Continental `KOMBI-CT_M_01` implements the HUD terminal (see below) | emu, fw (F48) |
 | Handles | frame 1, texts 2/3/4, picture 5/6; F25: texts 0x0c/0x12/0x0f; F06: 0x0c/0x10/0x0d (learnt, not defaults) | ref (user reports) |
 | Frame 3 / junction view | frame 0x10, texts 0x11/0x12, junction 0x13/0x14 (confirmed for F48; other 6WA variants unverified) | car, fw (F48) |
 | GUIDANCE box | (70,20)–(170,120) when the buffer is 170x120 or larger; other sizes fitted in proportion | car reports |
