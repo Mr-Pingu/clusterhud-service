@@ -114,20 +114,20 @@ Reference documents for the detail behind these tables:
 
 | Item | Value | From |
 |---|---|---|
-| Transport | MOST; HUD terminal host not identified in previously examined F2x/F3x units; F48 Continental KOMBI implements the HUD terminal (see below) | emu |
+| Transport | MOST; HUD terminal host not identified in previously examined F2x/F3x units; F48 Continental `KOMBI-CT_M_01` implements the HUD terminal (see below) | emu |
 | Handles | frame 1, texts 2/3/4, picture 5/6; F25: texts 0x0c/0x12/0x0f; F06: 0x0c/0x10/0x0d (learnt, not defaults) | ref (user reports) |
 | Frame 3 / junction view | frame 0x10, texts 0x11/0x12, junction 0x13/0x14 (confirmed for F48; other 6WA variants unverified) | car, fw (F48) |
 | GUIDANCE box | (70,20)–(170,120) when the buffer is 170x120 or larger; other sizes fitted in proportion | car reports |
 | Text coding | UTF-16BE | car reports |
 | Cluster / HUD size | 640x160 / 512x128 | fw |
 | Bitmaps | C05 and frame 3 confirmed for F48; other 6WA variants unknown | car, fw (F48) |
-| Colour table | F48 Continental palette in [HUD_COLOURS.md](HUD_COLOURS.md); other variants unknown. Generic profile still reports no palette and uses common MOST tones | fw (F48) |
+| Colour table | F48 `KOMBI-CT_M_01` palette in [HUD_COLOURS.md](HUD_COLOURS.md); other variants unknown. Generic profile still reports no palette and uses common MOST tones | fw (F48) |
 
-### F48 Continental 6WA with L7 HUD
+### F48 Continental 6WA with L7 HUD (KOMBI-CT_M_01)
 
-See [Navigation layouts](LAYOUTS.md#bmw-f48-continental-6wa-l7-hud) for the top-frame, navigation presentation and object-placement tables.
+See [Navigation layouts](LAYOUTS.md#bmw-f48-continental-6wa-l7-hud-kombi-ct_m_01) for the top-frame, navigation presentation and object-placement tables.
 
-Based on F48 KOMBI SWFL `0000110C_002_109_197` and native navigation captures from 21 December 2026. Fifteen populated
+Based on F48 `KOMBI-CT_M_01` SWFL `0000110C_002_109_197` and native navigation captures from 21 December 2026. Fifteen populated
 60-second capture windows contain 7,296 MOST acknowledgements, including 3,174 polygon calls, 333 visibility swaps,
 1,335 bar updates, five lane-buffer swaps and one C05 acknowledgement. The capture records replies only; size replies,
 instance registration, original bitmap data and text strings are absent. The handle assignments match the firmware name

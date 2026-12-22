@@ -3,7 +3,7 @@
 > In clusterhud: copied from nbtevo-carplay-advanced (docs/HUD_COLOURS.md, tools/hud_colours.py). "The plugin" below is that
 > app. The family profiles (src/profile/) for supported units carry these tables as `chs_area_info.palette_day` / `palette_night` (0x00RRGGBB;
 > transparent entries carry `CHS_COLOUR_TRANSPARENT`, colours never measured `CHS_COLOUR_UNKNOWN`; real black is 0) and `tone_day` / `tone_night`; `tools/check_profiles.py` checks them against `tools/hud_colours.py`.
-> The F48 Continental tables are static research data pending runtime verification.
+> The F48 `KOMBI-CT_M_01` tables are static research data pending runtime verification.
 > A 6WB reports table 0, marked guessed: which table a car uses is the cluster's coding. See docs/FAMILIES.md, rows "Colour table".
 
 The plugin draws its turn-by-turn pictures with the MOST HUD terminal (82/00, and 82/02 for a 6WB's HUD). It never sends a colour,
@@ -43,11 +43,11 @@ What the route (4), the context tone (3) and each effect colour look like. "Same
 | BMW 6WB HUD, table 0 | day | white | dark brown (faint) | orange, clear | 11: orange, clear | dark brown, faint | erases | same as route |
 | | night | orange FC5C00 | dark brown (faint) | FC4400, **almost the same** | 6: dark orange C43800, visible | dark brown, faint | erases | same as route |
 | BMW 6WB HUD, tables 1, 2 | night | orange FC5C00 | dark brown | | 6: white, clear | | | |
-| BMW F48 Continental 6WA HUD, table 0 | day* | white | dark brown | orange | 5 | dark brown | erases | same as route |
+| BMW F48 6WA HUD (KOMBI-CT_M_01), table 0 | day* | white | dark brown | orange | 5 | dark brown | erases | same as route |
 | | night* | orange | dark brown | **same as route** | 5 | dark brown | erases | same as route |
-| BMW F48 Continental 6WA HUD, table 1 | day* | white | dark grey | light grey | 5 | dark grey | erases | same as route |
+| BMW F48 6WA HUD (KOMBI-CT_M_01), table 1 | day* | white | dark grey | light grey | 5 | dark grey | erases | same as route |
 | | night* | orange | dark brown | **same as route** | 5 | dark brown | erases | same as route |
-| BMW F48 Continental 6WA HUD, table 2 | day* | white | dark grey | dark orange | 5 | dark grey | erases | same as route |
+| BMW F48 6WA HUD (KOMBI-CT_M_01), table 2 | day* | white | dark grey | dark orange | 5 | dark grey | erases | same as route |
 | | night* | orange | dark brown | dark orange | 5 | dark brown | erases | same as route |
 | MINI F5x 6WA HUD (classic) | day | white | grey | green, clear | 5 | grey, clear | erases | same as route |
 | | night | white | grey | orange, clear | 5 | grey, clear | erases | same as route |
@@ -110,9 +110,9 @@ night mode comes from the function processor (RTE message to `HMI_Design_C_Night
 **Polygon kinds.** A kind-2 polygon (the closed outline the plugin sent up to 1.5.1) is drawn as a filled polygon in fixed grey
 9C9C9C, whatever the index; only kind 3 takes the colour above (see AGENTS.md, issue #54).
 
-## BMW F48 Continental 6WA (HUD, 82/00)
+## BMW F48 Continental 6WA (KOMBI-CT_M_01, HUD 82/00)
 
-Read statically in SWFL `0000110C_002_109_197` from an F48 with the 184 x 89 L7 HUD. Native MOST guidance captures on that car
+Read statically in SWFL `0000110C_002_109_197` from an F48 with the 184 x 89 L7 HUD. BMW F056 KIS identifies this exact software as `KOMBI-CT_M_01-KOMBI` (Kombiinstrument Mid (Conti)), Application GSS HUD. Native MOST guidance captures on that car
 confirm the 82/00 terminal and use of indices 2?6 and 10 in navigation polygons. No colour chart has been run in HMIEmu or on the car.
 
 **Table.** Function `0x42339072` reads a 12 x 6 byte table at `0x42376538`, selecting `t[index * 6 + mode]` as the active
@@ -184,8 +184,7 @@ signal 0x267 selects. AddPolygon copies the colours when it is called, so the co
 ## Units not covered
 
 - **BMW F2x/F3x 6WA (KOMBI-CT_M_01, _02, Continental).** No MediaLB driver, MOST stack or FBlock was found in its software, so we
-  could not find which unit serves the MOST terminal in those cars with a HUD (F20, F25, F3x reports). The F48 Continental
-  palette is documented above; equivalence of the other units remains to be established.
+  could not find which unit serves the MOST terminal in those cars with a HUD (F20, F25, F3x reports). The F48 `KOMBI-CT_M_01` palette is documented above; the corresponding F2x/F3x firmware versions and `KOMBI-CT_M_02` remain to be established.
 - **HUD-03 (F07, F10, F12, F13, F25).** The HUD control unit draws no picture: the cluster renders it.
 - **G-series KOMBI (Ethernet, SOME/IP).** Gets the maneuver as data and draws it in its own colours; there is no colour index.
 

@@ -33,7 +33,7 @@ BMW_6WB_HUD = {
     2: {'day': [N, N, '9CA4AC', '505860', 'FCFCFC', 'D43C00', 'FCFCFC', '000000', 'FC5C00', '000000', N, 'FC5C00'],
         'night': [N, N, 'FC5C00', '781C00', 'FC5C00', 'D43C00', 'FCFCFC', '000000', 'FC5C00', '000000', N, 'FC5C00']},
 }
-# BMW F48 Continental 6WA, SWFL 0000110C_002_109_197, HUD via 82/00.
+# BMW F48 Continental 6WA (KOMBI-CT_M_01), SWFL 0000110C_002_109_197, HUD via 82/00.
 # Static firmware read: index table 0x42376538, packed colour table 0x42371794.
 # RRGGBBAA interpretation and even/odd day/night assignment inferred. Table 2 is the likely ID5 coding.
 BMW_F48_6WA = {
@@ -69,7 +69,7 @@ for t in (0, 1, 2):
         ROWS.append(('BMW 6WB head-up display (82/02)', 'table %d, %s' % (t, m), BMW_6WB_HUD[t][m]))
 for t in (0, 1, 2):
     for m in ('day', 'night'):
-        ROWS.append(('BMW F48 Continental 6WA HUD (82/00)', 'table %d, %s*' % (t, m), BMW_F48_6WA[t][m]))
+        ROWS.append(('BMW F48 6WA HUD (KOMBI-CT_M_01, 82/00)', 'table %d, %s*' % (t, m), BMW_F48_6WA[t][m]))
 for d in ('classic', 'ID5'):
     for m in ('day', 'night'):
         ROWS.append(('MINI F5x 6WA head-up display', '%s, %s' % (d, m), MINI_F5X[d][m]))

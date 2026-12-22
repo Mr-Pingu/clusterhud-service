@@ -2,7 +2,7 @@
 
 Frame and buffer assignments for native navigation layouts. See [FAMILIES.md](FAMILIES.md) for transport, firmware capabilities and hardware-specific limitations, and [HUD_COLOURS.md](HUD_COLOURS.md) for the colour tables.
 
-## BMW F48 Continental 6WA, L7 HUD
+## BMW F48 Continental 6WA, L7 HUD (KOMBI-CT_M_01)
 
 Based on `KOMBI-CT_M_01-KOMBI` SWFL `0000110C_002_109_197` (identified in the BMW F056 KIS database), native NBT Evo navigation and MOST captures from 21 December 2026. The terminal is `82/00` at address `0x0101`. All handles below are decimal. Runtime handles should be learned from the terminal where available.
 
