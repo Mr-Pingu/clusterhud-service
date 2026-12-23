@@ -135,7 +135,7 @@ resolver at `0x4233A06A`. All handle numbers below are decimal unless prefixed w
 
 | Item | Value | From |
 |---|---|---|
-| Transport | MOST HUDTerminal `82/00`, source address `0x0101`. All observed replies use instance 0. No traffic on `82/02` in these captures; registry availability unverified | car, fw |
+| Transport | MOST HUDTerminal `82/00`, source address `0x0101`. All observed replies use instance 0. No traffic on `82/02` in native captures; 23 December parked startup reports 82/02 address 0000 and only 82/00 at 0101 | car, fw |
 | Terminal host | `KOMBI-CT_M_01-KOMBI` (Kombiinstrument Mid (Conti)), SWFL `0000110C_002_109_197` (Application GSS HUD); dispatcher `0x4233A78C`. Identification from BMW F056 KIS database, exact SWFL version | fw, BMW KIS |
 | Transmission type | All recorded acknowledgements type 4; original bitmap transport type unverified | car |
 | Displays | L7 HUD coded 184x89; cluster navigation resolution coded 226x160. Physical panel resolution and separate cluster MOST routing unverified | coding |
@@ -144,9 +144,10 @@ resolver at `0x4233A06A`. All handle numbers below are decimal unless prefixed w
 | TopFrame2 (far guidance) | Frame 11, Distance2/Unit2 12/13, GuidingIcon2 14/15; no independent bar | car, fw |
 | TopFrame3 (bitmap junction view) | Frame 16, Distance3/Unit3 17/18, JunctionView 19/20, bar 21; no lane pair | car, fw |
 | Text | 0x210 acknowledged on the distance/unit handles including 17/18; original strings and TF3 text placement unverified | car |
-| Text coding | 0x00 UTF-16BE (16-bit big-endian code units); 0x01 single-byte characters widened directly to U+0000..U+00FF (Latin-1 mapping). No UTF-8 decoding branch. Receiver 0x4233939A and 0x4234321C; native sender encoding unobservable in the acknowledgements. Prefer 0x00 for multilingual text | fw |
-| GUIDANCE box (F48 L7 HUD) | (24,0)-(96,72), 72x72 artwork canvas centred at (60,36), established by 28 native roundabout overlay matches to L7 XVP artwork. Main/overlay cell 126x77 is a firmware scene candidate; ImageGetSize not measured. See [LAYOUTS.md](LAYOUTS.md) for local drawing evidence | car, fw |
+| Text coding | 0x00 UTF-16BE (16-bit big-endian code units); 0x01 single-byte characters widened directly to U+0000..U+00FF (Latin-1 mapping). No UTF-8 decoding branch. Receiver 0x4233939A and 0x4234321C; native sender encoding unobservable in the December 21 acknowledgements. Prototype 8 parked logs confirm successful 0x00 UTF-16BE TextSet on normal fields. Prefer 0x00 for multilingual text | fw, car |
+| GUIDANCE box (F48 L7 HUD) | (24,0)-(96,72), 72x72 artwork canvas centred at (60,36), established by 28 native roundabout overlay matches to L7 XVP artwork. Main cell handle 5 is car-verified 126x77 by ImageGetSize on 23 December; handle 6 and overlay cell sizes remain candidates. See [LAYOUTS.md](LAYOUTS.md) for local drawing evidence | car, fw |
 | Polygons | Kinds 2 and 3 observed, including single-point kind-2 primitives. Largest observed point counts: 13 (kind 2), 11 (kind 3); protocol maximum unverified | car |
+| Line colour / native circles | 0x218 uses native OpType 0 Start (no ResultAck); Prototype 8 OpType 6 returned ErrorAck 04 06 for all four recorded colour commands while width and geometry succeeded. Kind 2 with one point is a circle, diameter from 0x219, line colour from 0x218. Observed diameters up to 44; receiver maximum unverified | car, fw |
 | Buffer lifecycle | Stage drawing in hidden picture, swap via 0x20E, clear old picture via 0x220. Main, overlay and lane pairs can update independently | car, fw |
 | Frame lifecycle | Far view on frame 11, approach on frame 1, polygonal junctions and roundabouts on frame 1 with overlay 7/8; bitmap exit view on frame 16. Recorded 1 -> 16 -> 1 transition, with bitmap 20 -> 19 swap before frame 16 is shown | car, fw |
 | Distance bar | 0x227 ratio 0..255; 0x229 range configuration. Bar 22 with frame 1 or bar 21 with frame 16 suppresses the vehicle speed-unit label; hiding the bar restores the label under active navigation. Maneuver distance and unit are independent | car, fw |
@@ -156,12 +157,12 @@ resolver at `0x4233A06A`. All handle numbers below are decimal unless prefixed w
 | Lane colours | Road 3, borders/dividers 2, active lane 5, direction triangle 6. All four indices observed on handles 9/10 | car, fw |
 
 Decoded scene rectangles are candidates for the live handles. The receiver size function `0x42339A6A` reads runtime object
-width/height, but these captures contain no size answers or runtime pointer-to-scene binding. The following values require
+width/height. The 23 December parked startup confirms handle 5 size 126x77; the full survey and runtime pointer-to-scene binding remain open. The following values require
 verification before use as guaranteed service profile dimensions.
 
 | Item | Scene position and size | From |
 |---|---|---|
-| GuidingIcon 5/6 | (250,22), 126x77 | fw, candidate |
+| GuidingIcon 5/6 | (250,22), 126x77 | handle 5 size car-verified; handle 6 and scene position fw, candidate |
 | DecreasingArrow 7/8 | (250,22), 126x77 | fw, candidate |
 | LaneGuidance 9/10 | (224,99), 184x17 | fw, candidate |
 | JunctionView 19/20 | (250,22), 126x77 | fw, candidate |

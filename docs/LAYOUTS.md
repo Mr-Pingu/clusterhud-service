@@ -30,7 +30,7 @@ The far inset depicts the maneuver whose distance is displayed. The intermediate
 
 ### Guidance drawing box (local MOST coordinates)
 
-The L7 artwork uses a 72x72 design canvas. All 28 native roundabout overlay snapshots match the eight primitives of their selected L7 XVP group exactly after translation to centre (60,36). This establishes the nominal F48 guidance artwork box **(24,0)-(96,72)** in local MOST coordinates. The candidate 126x77 picture cell from the decoded KOMBI scene is a separate size; the capture has no ImageGetSize reply. Clipping and complex junction geometry can extend beyond the nominal artwork box.
+The L7 artwork uses a 72x72 design canvas. All 28 native roundabout overlay snapshots match the eight primitives of their selected L7 XVP group exactly after translation to centre (60,36). This establishes the nominal F48 guidance artwork box **(24,0)-(96,72)** in local MOST coordinates. The 126x77 picture cell for handle 5 is now car-verified by ImageGetSize in all three saved 23 December parked collections. The other picture and overlay dimensions remain firmware candidates. Clipping and complex junction geometry can extend beyond the nominal artwork box.
 
 | Element | Local coordinates | Evidence |
 |---|---|---|
@@ -48,14 +48,14 @@ The F48 KOMBI TextSet handler (`0x4233939A`, MOST 0x210) reads the encoding byte
 
 ### Placement and object dimensions
 
-The coded L7 HUD resolution is 184x89; the firmware advertises terminal dimensions of 184x94. The following scene coordinates belong to the decoded KOMBI layout. They are in the firmware scene coordinate space, which differs from the local drawing coordinates sent over MOST. The captures contain no size replies, so the candidate scene-object bindings still need runtime verification.
+The coded L7 HUD resolution is 184x89; the firmware advertises terminal dimensions of 184x94. The following scene coordinates belong to the decoded KOMBI layout. They are in the firmware scene coordinate space, which differs from the local drawing coordinates sent over MOST. The December 21 captures contain no size replies, but 23 December parked startup confirmed handle 5 size 126x77. Scene positions and other cell sizes still need runtime verification.
 
 | Object | Handle | Scene position (x,y) | Size (w x h) | Evidence |
 |---|---|---|---|---|
 | TopFrame1 | 1 | (158,0); lower region (158,22) | 250x116; lower region 250x94 | Decoded containers, frame binding unverified |
 | ComingStreet | 2 | (158,0) | 250x22 | Reconstructed street band; text bounds unknown |
 | Distance / Unit | 3/4 | Left of maneuver with bar shown | Unknown | Routing confirmed; visual observation |
-| GuidingIcon | 5/6 | (250,22) | 126x77 | Candidate; scene records 85/86 |
+| GuidingIcon | 5/6 | (250,22) | 126x77 | Handle 5 car-verified; handle 6 and position candidate, scene records 85/86 |
 | DecreasingArrow | 7/8 | (250,22) | 126x77 | Candidate; scene records 82/83 |
 | LaneGuidance | 9/10 | (224,99) | 184x17 | Candidate; scene records 88/89 in container 87 |
 | TopFrame2 | 11 | Unknown | Unknown | Parent handle confirmed |
@@ -69,3 +69,5 @@ The coded L7 HUD resolution is 184x89; the firmware advertises terminal dimensio
 | CCP | 23 | Unknown | Unknown | Scene record 81 (297,77), 39x39 remains unassigned |
 
 The F48 captures confirm the handle roles and presentation transitions. Exact placement needs runtime object binding or a size/placement probe. Other 6WA models and L6 HUDs may use different layouts.
+
+23 December parked verification: handle 5 returned 126x77, registry 82/00 was at 0101, 82/02 address was 0000. The prototype's generic fitted 53x53 box (36,16)-(89,69) is separate from the native L7 artwork box above. The parked logs also show successful outgoing UTF-16BE TextSet and acknowledgements for ordinary text fields. The other 22 handles still need the full size/placement survey.
