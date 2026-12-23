@@ -143,12 +143,6 @@ packed directly into those upper bits. The coding-field writer remains to be est
 consistent with day and night respectively. The state-word producer and downstream channel unpacking remain to be verified.
 The full six palettes are included in the chart above and in `tools/hud_colours.py` as `BMW_F48_6WA`.
 
-**Line colour and circles.** On this F48, four recorded Prototype 8 `0x218` calls using OpType 6 received ErrorAck
-`04 06`. Native NavNBTEvoController `0x944060` calls `CHBLogFuncMethodUnclassified::send(0)`, which transmits OpType 0
-(Start, no ResultAck) in the MOST base library. Use that native operation for F48 line colours. A kind-2 one-point polygon
-is a circle with diameter set by 0x219; the receiver uses the cached line palette for its fill. Incorrect line state can
-cause white branch edges or mask defects. The OpType correction and circle colours still need a parked verification.
-
 **Effect colour.** Index 5 is dark orange B02800 in both modes of table 2 and provides a different renderer colour from the route.
 Index 11 equals the route at night in every table. The 6WB cluster's index-11 night effect strategy would therefore offer no contrast
 on this F48. These findings are documentation data pending runtime profile integration and visual verification.
